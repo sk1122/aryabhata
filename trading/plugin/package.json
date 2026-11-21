@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@aryabhata/plugin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Built-in plugin wiring trading into the opencode engine",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aryabhata/functions": "workspace:*",
+    "@aryabhata/context": "workspace:*",
+    "@aryabhata/agents": "workspace:*",
+    "@aryabhata/world": "workspace:*"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.4.3",
+    "typescript": "6.0.2"
+  }
+}

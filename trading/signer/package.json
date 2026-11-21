@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@aryabhata/signer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Separate signer process: holds keys, confirms and signs orders",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.4.3",
+    "typescript": "6.0.2"
+  },
+  "bin": {
+    "aryabhata-signer": "./src/main.ts"
+  }
+}

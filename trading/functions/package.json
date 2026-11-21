@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@aryabhata/functions",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Function registry: commands, widgets and agent tools from one definition",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aryabhata/venue-sdk": "workspace:*",
+    "@aryabhata/world": "workspace:*"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.4.3",
+    "typescript": "6.0.2"
+  }
+}

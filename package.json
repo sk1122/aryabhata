@@ -38,7 +38,8 @@
       "packages/*",
       "packages/plugins/*",
       "services/*",
-      "packages/data/*"
+      "packages/data/*",
+      "trading/*"
     ],
     "catalog": {
       "@effect/opentelemetry": "4.1.0",

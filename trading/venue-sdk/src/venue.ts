@@ -1,0 +1,72 @@
+import type {
+  Account,
+  Book,
+  Candle,
+  Fill,
+  Instrument,
+  Interval,
+  Position,
+  Quote,
+  Range,
+  Resolution,
+  VenueEvent,
+  VenueID,
+} from "./types"
+
+/** What a venue supports. Functions declare what they need; the UI hides what a venue lacks. */
+export interface Capabilities {
+  search: boolean
+  events: boolean
+  book: boolean
+  history: boolean
+  positions: boolean
+  fills: boolean
+  resolution: boolean
+  /** Live streaming quotes/books. Phase 1 adapters set false. */
+  stream: boolean
+  /** Order placement. Always false until the signer exists. */
+  trade: boolean
+}
+
+export type Capability = keyof Capabilities
+
+export interface SearchOptions {
+  limit?: number
+  activeOnly?: boolean
+  category?: string
+}
+
+/**
+ * The adapter contract. Implement this (in-process, TypeScript) or speak the
+ * same methods over JSON-RPC on stdio (any language) to add a venue.
+ * Methods for capabilities the venue lacks throw `UnsupportedError`.
+ */
+export interface Venue {
+  readonly id: VenueID
+  readonly name: string
+  readonly capabilities: Capabilities
+
+  search(query: string, opts?: SearchOptions): Promise<Instrument[]>
+  instrument(id: string): Promise<Instrument>
+  event(id: string): Promise<VenueEvent>
+  quotes(instrumentIds: string[]): Promise<Quote[]>
+  book(instrumentId: string, depth?: number): Promise<Book>
+  history(instrumentId: string, range: Range, interval: Interval): Promise<Candle[]>
+  positions(account: Account): Promise<Position[]>
+  fills(account: Account, since?: Date): Promise<Fill[]>
+  resolution(instrumentId: string): Promise<Resolution | null>
+}
+
+export class UnsupportedError extends Error {
+  constructor(venue: VenueID, capability: Capability) {
+    super(`${venue} does not support ${capability}`)
+    this.name = "UnsupportedError"
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor(venue: VenueID, what: string) {
+    super(`${venue}: not found: ${what}`)
+    this.name = "NotFoundError"
+  }
+}
