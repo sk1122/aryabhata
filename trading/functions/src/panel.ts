@@ -150,7 +150,14 @@ async function theses(world: World, input: TabInput) {
 // ----- routes -----
 
 async function routes(world: World, input: TabInput) {
-  const branches = scopeSessions(input.scope).flatMap((sessionID) => world.research.tree(sessionID))
+  // Recent first, each route followed by its children (also recent first), so the list reads as a tree.
+  const all = scopeSessions(input.scope).flatMap((sessionID) => world.research.tree(sessionID))
+  const recent = (list: typeof all) => list.toSorted((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+  const walk = (parentId: number | undefined, depth: number): { branch: (typeof all)[number]; depth: number }[] =>
+    recent(all.filter((b) => b.parentId === parentId)).flatMap((branch) => [{ branch, depth }, ...walk(branch.id, depth + 1)])
+  const ordered = walk(undefined, 0)
+  const branches = ordered.map((o) => o.branch)
+  const depthOf = new Map(ordered.map((o) => [o.branch.id, o.depth]))
   const ticker = (id?: string) => (id ? world.storedTicker(id)?.ticker : undefined)
   const rows = branches.map((b) => {
     const now = b.target ? priceOf(world, b.target) : undefined
@@ -158,6 +165,7 @@ async function routes(world: World, input: TabInput) {
       id: b.id,
       sessionID: b.sessionID,
       parentId: b.parentId,
+      depth: depthOf.get(b.id) ?? 0,
       title: b.title,
       ticker: ticker(b.target),
       state: b.state,
@@ -166,16 +174,17 @@ async function routes(world: World, input: TabInput) {
       agent: b.agent,
       against: b.stance === "against",
       steps: world.research.steps(b.id).length,
+      sources: world.views.evidence({ branchId: b.id }).length,
       ifForecast: b.ifTarget && b.ifProbability !== undefined ? { ticker: ticker(b.ifTarget), probability: b.ifProbability, now: priceOf(world, b.ifTarget) } : undefined,
     }
   })
   const searched = matches(rows, input.query, (r) => `${r.title} ${r.ticker ?? ""}`)
-  const counts = { all: searched.length, against: searched.filter((r) => r.against).length }
+  const counts = { all: searched.length, open: searched.filter((r) => r.state === "open").length, against: searched.filter((r) => r.against).length }
   const open = input.open ? branches.find((b) => String(b.id) === input.open) : undefined
   return {
     tab: "routes" as const,
     counts,
-    rows: input.filter === "against" ? searched.filter((r) => r.against) : searched,
+    rows: input.filter === "against" ? searched.filter((r) => r.against) : input.filter === "open" ? searched.filter((r) => r.state === "open") : searched,
     detail: open && {
       id: open.id,
       steps: world.research.steps(open.id).map((s) => ({ kind: s.kind, text: s.text, at: s.at.toISOString() })),
@@ -233,7 +242,22 @@ async function map(world: World, input: TabInput) {
   const searched = matches(rows, input.query, (r) => `${r.from.title} ${r.to.title} ${r.why}`)
   const counts = { all: searched.length, theses: searched.filter((r) => r.status === "accepted").length, proposed: searched.filter((r) => r.status === "proposed").length }
   const shown = input.filter === "theses" ? searched.filter((r) => r.status === "accepted") : input.filter === "proposed" ? searched.filter((r) => r.status === "proposed") : searched
-  return { tab: "map" as const, counts, rows: shown }
+  const open = input.open ? shown.find((r) => String(r.id) === input.open) : undefined
+  return {
+    tab: "map" as const,
+    counts,
+    rows: shown,
+    detail: open && {
+      id: open.id,
+      sources: world.views.evidence({ linkId: open.id }).map((e) => ({
+        id: e.id,
+        summary: e.summary,
+        url: e.sourceUrl,
+        source: e.sourceUrl ? (URL.parse(e.sourceUrl)?.hostname.replace(/^www\./, "") ?? e.sourceKind) : e.sourceKind,
+        seenAt: e.seenAt.toISOString(),
+      })),
+    },
+  }
 }
 
 // ----- helpers -----

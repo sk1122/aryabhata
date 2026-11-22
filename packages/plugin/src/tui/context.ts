@@ -192,6 +192,8 @@ export interface SlotMap {
   readonly app: Readonly<Record<string, never>>
   readonly "home.footer": Readonly<Record<string, never>>
   readonly "home.footer.status": Readonly<Record<string, never>>
+  /** aryabhata: a right panel on the home screen, beside the prompt. Shown only when a plugin draws in it. */
+  readonly "home.panel": { readonly width: number }
   readonly "prompt.footer": PromptFooterInput
   readonly "prompt.footer.status": PromptFooterInput
   readonly "prompt.footer.file": PromptFooterInput
@@ -200,6 +202,8 @@ export interface SlotMap {
   /** aryabhata: a slim rail on the left of the session, beside the transcript. Hidden in narrow terminals. */
   readonly "session.rail": { readonly sessionID: string; readonly width: number }
   readonly "sidebar.content": { readonly sessionID: string }
+  /** aryabhata: the right end of the session tab bar, on home and in sessions. `sessionID` is the open session, if any. */
+  readonly "tabs.right": { readonly sessionID?: string }
   readonly "sidebar.footer": { readonly sessionID: string }
 }
 export type SlotPath = keyof SlotMap
@@ -502,7 +506,14 @@ export interface UI {
   }
   readonly panel: {
     /** Opens the session.panel slot in the current session. */
-    open(name: string, options?: { readonly presentation?: PanelPresentation }): boolean
+    /**
+     * aryabhata: `width` is the panel's preferred width in columns, used until the trader drags its edge.
+     * `replacesSidebar` hides the host's session sidebar from then on, even while the panel is closed.
+     */
+    open(
+      name: string,
+      options?: { readonly presentation?: PanelPresentation; readonly width?: number; readonly replacesSidebar?: boolean },
+    ): boolean
     /** Closes this plugin's active panel. Other plugins' panels are unaffected. */
     close(): void
     /** This plugin's active panel, if any. Reactive when read in a Solid computation. */

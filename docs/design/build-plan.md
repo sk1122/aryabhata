@@ -385,28 +385,33 @@ behaviour. Keep the old rail when the flag is off.
 1. (Done in Phase 1.) The flag `trading_panel` in `packages/schema/src/config/flag.ts`.
 2. Add a slot `home.panel` to the home route, with the same input as `session.panel` but no `sessionID`.
    Put it in the home layout at the same width rules as the session panel.
-3. Add a slot `session.header.right`, which shows text at the right end of the session top line.
-   Add the same slot to the home top line as `home.header.right`.
-4. In `packages/tui/src/component/panel-host.tsx` and the session layout, when the terminal is less
-   than 140 columns wide, show the panel over the chat (presentation `"overlay"`) instead of beside it.
-   `ctrl+r` opens and closes the overlay. `esc` closes it. Do this only when a plugin asks for it
-   with a panel option `overlayBelow: 140`, so other panels do not change.
+3. Add a slot `tabs.right` at the right end of the tab bar, which is the top line on home and in
+   sessions.
+4. Narrow terminals use the engine's existing behaviour: below 140 columns the plugin does not open
+   the panel; `ctrl+]` opens it with presentation `"fullscreen"` (it covers the chat) and `esc` closes it.
+   `ctrl+r` is the engine's "Rename session", so the panel toggle is `ctrl+]`. No overlay presentation
+   is added. Also: `ui.panel.open` takes a preferred `width` (56), and the rail column takes the width
+   of what is drawn in it.
+   The trading panel opens with `replacesSidebar: true`: opencode's session sidebar never shows while the
+   flag is on, and closing the panel leaves the chat full width.
 
 Do not make other engine changes in this phase.
 
 ### TUI changes (`trading/tui/src/`)
 
-1. Add `panel/index.tsx`. It fills `session.panel` and `home.panel` when `header.panel` is true.
+1. Add `panel.tsx`. It fills `session.panel` and `home.panel` when `header.panel` is true.
    It shows the tab row `Markets · Theses · Routes · Evidence · Map`, without counts.
-   The selected tab uses the `action` selected state of the theme.
+   The selected tab uses `text.formfield.selected` and bold: a tab row is a selection control, and the
+   secondary action's selected state has no colour in the built-in themes. All slots register at
+   start-up and draw by the flag, so nothing registers after the app closes.
 2. Add one file for each tab: `panel/markets.tsx`, `panel/theses.tsx`, `panel/routes.tsx`,
    `panel/evidence.tsx`, `panel/map.tsx`. In Phase 2, each file shows only the empty line of its tab
    (screen 13). Phase 3 fills them.
 3. Scope rule: in a chat, scope is `{ sessionID }`. On a thesis page, scope is `{ thesisID }`. On home,
    scope is `{ sessionIDs }`, the ids of the study's chats.
-4. Fill `session.header.right` and `home.header.right` with `paper $10,007.69 +$7.69` from RPC `header`.
-   A click opens the Portfolio page (Phase 4). Add the command `Portfolio` to the `ctrl+p` list, and the
-   slash command `/portfolio`.
+4. Fill `tabs.right` with `paper $10,007.69 +$7.69` from RPC `header`. A click opens Portfolio. Add the
+   command `Portfolio` to the `ctrl+p` list. Until Phase 4, Portfolio opens the paper book (`/paper`);
+   `/portfolio` already names the live-account command, so the slash name is settled in Phase 4.
 5. Remove the lone `paper` label from the home key row.
 6. Refresh on the RPC event `changed`. Remove the focus polling.
 7. When `header.panel` is false, keep the current rail (`rail.tsx`) and do not show the new panel.
@@ -460,6 +465,11 @@ Fill each tab with real data from RPC `tab`, as on screens 1–5 and 7.
    which sends the desk the prompt "Find causal links for the markets in this chat."
 
 Every list uses one scroll box and a filter. Do not make one section for each market.
+
+As built: the panel lives in `trading/tui/src/panel.tsx`. Market names, sources and links use a new
+theme role, `text.link`. With the panel focused (leader, then →): `tab` / `shift+tab` switch tabs,
+`↑` / `↓` select a row, `enter` opens it, `←` goes back, `ctrl+f` goes to the filter. A tab draws only
+the data the server marked as its own, so switching tabs never shows another tab's rows.
 
 ### End-to-end check
 

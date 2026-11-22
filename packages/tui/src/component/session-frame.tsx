@@ -43,7 +43,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const panels = usePanel()
   const dialog = useDialog()
   const availableWidth = () => Math.max(0, dimensions().width - props.verticalTabsWidth)
-  const defaultPaneWidth = () => Math.max(1, Math.floor(panels.width() / 2))
+  // aryabhata: a panel may ask for its width; otherwise the panel takes half the frame.
+  const defaultPaneWidth = () => panels.preferred() ?? Math.max(1, Math.floor(panels.width() / 2))
   const [layout, updateLayout] = useStorage().store<{ paneWidth?: number; terminalWidth?: number }>("layout", {
     initial: {},
   })
@@ -111,6 +112,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const wide = createMemo(() => dimensions().width - props.verticalTabsWidth > 120)
   const sidebarVisible = createMemo(() => {
     if (data.session.get(props.sessionID)?.parentID) return false
+    // aryabhata: a plugin panel (the trading panel) takes the sidebar's place.
+    if (panels.sidebarReplaced()) return false
     if (sidebarOpen()) return true
     return (config.data.session?.sidebar ?? "auto") === "auto" && wide()
   })
@@ -275,8 +278,9 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       onMouseUp={finishPaneResize}
     >
       {/* aryabhata: the left rail (the trader's book), shown when the terminal has room for it. */}
+      {/* The rail takes the width of what a plugin draws in it, so it takes none when nothing is drawn. */}
       <Show when={!fullscreen() && panels.width() >= RAIL_MIN_TERMINAL}>
-        <box id="session-rail" width={RAIL_WIDTH} flexShrink={0} height="100%">
+        <box id="session-rail" flexShrink={0} height="100%">
           <Slot path="session.rail" input={{ sessionID: props.sessionID, width: RAIL_WIDTH }} />
         </box>
       </Show>

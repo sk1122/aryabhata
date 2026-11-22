@@ -84,6 +84,23 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/core/src/plugin/internal.ts` | Registers `makeTradingPlugin({ panel: Flag … "trading_panel" })` instead of `TradingPlugin` | The trading plugin reads the flag without importing core (core imports the plugin) |
 | `packages/core/test/aryabhata-agents.test.ts` | Fake host accepts `tool.hook`; expects the skeptic agent and the `desk_forecast`, `explore_if`, `thesis_draft` tools | The plugin now hooks tool calls to log route steps |
 
+## New screens, phase 2 (the frame)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/plugin/src/tui/context.ts` | New slots `home.panel` and `tabs.right`; `ui.panel.open` takes a preferred `width` | The right panel on home, the balance at the right of the tab bar, and a panel that opens at its designed width |
+| `packages/tui/src/context/panel.tsx`, `plugin/api.tsx`, `component/session-frame.tsx` | The open panel's preferred width is the default pane width until the trader drags the edge; the rail column takes the width of what is drawn in it | The trading panel opens at 56 columns; with the new panel on, the empty rail takes no space |
+| `packages/tui/src/context/panel.tsx`, `component/session-frame.tsx` | `ui.panel.open(..., { replacesSidebar: true })` hides the session sidebar from then on, even while the panel is closed | The trading panel takes the place of opencode's sidebar (title, context, cost) |
+| `packages/tui/src/app.tsx` | The horizontal tab bar has a `tabs.right` slot after it | The account figure on every screen |
+| `packages/tui/src/routes/home.tsx` | A `home.panel` column beside the prompt when the terminal is 140 columns or wider | The same five tabs on home, scoped to the study |
+| `packages/tui/test/fixture/tui-client.ts` | Answers `aryabhata.trading/header` with the panel off | Engine tests start the trading TUI plugin; with the panel off they see the old layout |
+
+## New screens, phase 3 (the tabs)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/theme/src/tui/schema.ts`, `expand.ts`, `types.ts` | New optional theme role `text.link` (text that opens something when clicked); a theme without one uses its interactive accent (`text.formfield.$selected`) | Market names, sources and "open full transcript" are links; no existing role meant that. Checked: aryabhata dark and light, a v1 theme (Dracula) and a custom theme that sets it |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |

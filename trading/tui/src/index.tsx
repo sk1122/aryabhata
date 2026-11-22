@@ -15,12 +15,19 @@ import { Definition } from "@aryabhata/plugin/rpc"
 import { Plugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import { useTerminalDimensions } from "@opentui/solid"
-import { For, Show } from "solid-js"
+import { createEffect, For, on, onCleanup, Show } from "solid-js"
+import { AccountFigure, type PanelActions, type Scope, TabsPanel, type Tab } from "./panel"
 import { Rail } from "./rail"
 import { open, summary } from "./research"
 import { Clickable, clip, RANGES, Widget } from "./widgets"
 
 const PANEL = "aryabhata.market"
+/** The right panel with the five tabs (behind the trading_panel flag). */
+const TABS_PANEL = "aryabhata.panel"
+const TABS_PANEL_WIDTH = 56
+/** Below this terminal width the panel does not open by itself; ctrl+] opens it over the chat. */
+const TABS_PANEL_MIN_TERMINAL = 140
+const ACCOUNT_REFRESH_MS = 60_000
 const MARKETS_CHAT = "Markets"
 const HISTORY = 30
 const BOOK_REFRESH_MS = 60_000
@@ -72,9 +79,17 @@ export default Plugin.define({
       paper?: PaperData
       /** The market each chat is focused on, as the server has it (the desk can move it). */
       focus: Record<string, { ticker: string; price?: number }>
+      /** Whether the new right panel is on (the trading_panel flag), once the server has said. */
+      panel?: boolean
+      /** The account figure for the tab bar. */
+      account?: { account: "paper" | "live"; equity: number; pnl: number }
+      /** The selected tab per chat ("home" for the home screen). */
+      tabs: Record<string, Tab>
+      /** Bumped when the server says something changed, so open tabs read again. */
+      version: number
     }>(
       "aryabhata.trading",
-      { initial: { sessions: {}, explored: {}, focus: {} } },
+      { initial: { sessions: {}, explored: {}, focus: {}, tabs: {}, version: 0 } },
     )
     const history = (sessionID: string) => state.sessions[sessionID]
     const current = (sessionID: string) => {
@@ -310,6 +325,174 @@ export default Plugin.define({
       },
     })
 
+    /** The account figure and the panel flag, from the server. */
+    const refreshAccount = () =>
+      call(() => rpc.header({}, locationOf())).then(
+        (header) =>
+          setState((draft) => {
+            draft.panel = header.panel
+            draft.account = { account: header.account, equity: header.equity, pnl: header.pnl }
+          }),
+        // No answer (a server without the trading plugin): keep the rail.
+        () =>
+          setState((draft) => {
+            draft.panel ??= false
+          }),
+      )
+
+    const openTabs = (narrow: boolean) =>
+      context.ui.panel.open(TABS_PANEL, { width: TABS_PANEL_WIDTH, presentation: narrow ? "fullscreen" : "panel", replacesSidebar: true })
+
+    /** The study's chats: the top-level sessions in the TUI's default location. */
+    const studyChats = () => {
+      const directory = context.data.location.default().directory
+      return context.data.session
+        .list()
+        .filter((s) => !s.parentID && !s.time.archived && s.location.directory === directory)
+        .map((s) => s.id)
+    }
+
+    context.ui.slot({
+      append: "app",
+      render() {
+        const dimensions = useTerminalDimensions()
+        const narrow = () => dimensions().width < TABS_PANEL_MIN_TERMINAL
+        // The server says what changed; refresh only that. The balance also moves with prices, so it refreshes slowly too.
+        onCleanup(
+          rpc.events.on("changed", (event) => {
+            if (event.data.kind === "paper" || event.data.kind === "markets") void refreshAccount()
+            setState((draft) => {
+              draft.version++
+            })
+          }),
+        )
+        // Prices move without anything changing on the server's side: read again now and then.
+        const timer = setInterval(() => {
+          void refreshAccount()
+          setState((draft) => {
+            draft.version++
+          })
+        }, ACCOUNT_REFRESH_MS)
+        onCleanup(() => clearInterval(timer))
+        // A chat opens with the panel beside it when the terminal is wide enough; narrow, it stays closed.
+        createEffect(
+          on(
+            () => {
+              const route = context.ui.router.current()
+              return state.panel && route.type === "session" && !narrow() ? route.sessionID : undefined
+            },
+            (sessionID) => {
+              if (sessionID && !context.ui.panel.current()) openTabs(false)
+            },
+          ),
+        )
+        context.keymap.layer(() => ({
+          mode: "global",
+          enabled: () => state.panel === true,
+          commands: [
+            {
+              id: "aryabhata.panel.toggle",
+              title: "Right panel",
+              group: "Markets",
+              palette: true as const,
+              bind: "ctrl+]",
+              run: () => {
+                if (context.ui.panel.current()?.name === TABS_PANEL) return context.ui.panel.close()
+                openTabs(narrow())
+              },
+            },
+            {
+              id: "aryabhata.portfolio.open",
+              title: "Portfolio",
+              group: "Markets",
+              palette: true as const,
+              run: () => tryRun("paper"),
+            },
+          ],
+        }))
+        return null
+      },
+    })
+
+    // Both layouts are registered now; each draws only once the server has said which one is on.
+    void refreshAccount()
+    registerPanel()
+    registerRail()
+
+
+    /** What the panel can do, for a chat (sessionID) or for home (no chat to ask in). */
+    const panelActions = (sessionID?: string): PanelActions => ({
+      read: (input) => call(() => rpc.tab({ ...input, scope: input.scope as Scope }, locationOf(sessionID))),
+      run: (name, input) => void tryRun(name, input, { sessionID, panel: true }),
+      ask: sessionID
+        ? (text) =>
+            void context.client.session.prompt({ sessionID, text }).catch((cause: unknown) =>
+              context.ui.toast.show({ title: "Desk", message: messageOf(cause), variant: "warning" }),
+            )
+        : undefined,
+      openSession: (id) => context.ui.router.navigate({ type: "session", sessionID: id }),
+      cancelOrder: (id) =>
+        void call(() => rpc.limit({ id, action: "cancel" }, locationOf(sessionID))).catch((cause: unknown) =>
+          context.ui.toast.show({ title: "Cancel", message: messageOf(cause), variant: "warning" }),
+        ),
+    })
+
+    function registerPanel() {
+      context.ui.slot({
+        append: "session.panel",
+        render: (input) => (
+          <Show when={state.panel && input.name === TABS_PANEL}>
+            <PanelKeys input={input} context={context} />
+            <TabsPanel
+              theme={context.theme}
+              width={input.width}
+              version={state.version}
+              actions={panelActions(input.sessionID)}
+              keymap={context.keymap}
+              focused={() => input.focused}
+              scope={{ sessionID: input.sessionID }}
+              tab={state.tabs[input.sessionID] ?? "markets"}
+              onTab={(tab) =>
+                setState((draft) => {
+                  draft.tabs[input.sessionID] = tab
+                })
+              }
+            />
+          </Show>
+        ),
+      })
+      context.ui.slot({
+        append: "home.panel",
+        render: (input) => (
+          <Show when={state.panel}>
+          <TabsPanel
+            theme={context.theme}
+            width={input.width}
+            version={state.version}
+            actions={panelActions()}
+            keymap={context.keymap}
+            focused={() => false}
+            scope={{ sessionIDs: studyChats() }}
+            tab={state.tabs.home ?? "theses"}
+            onTab={(tab) =>
+              setState((draft) => {
+                draft.tabs.home = tab
+              })
+            }
+          />
+          </Show>
+        ),
+      })
+      context.ui.slot({
+        append: "tabs.right",
+        render: () => (
+          <Show when={state.panel && state.account}>
+            {(account) => <AccountFigure theme={context.theme} account={account()} onOpen={() => void tryRun("paper")} />}
+          </Show>
+        ),
+      })
+    }
+
     context.ui.slot({
       append: "session.panel",
       render: (input) => (
@@ -328,9 +511,12 @@ export default Plugin.define({
       ),
     })
 
+    function registerRail() {
     context.ui.slot({
       append: "session.rail",
       render: (input) => (
+        <Show when={state.panel === false}>
+        <box width={input.width} height="100%">
         <Rail
           book={state.book}
           theses={state.theses?.theses}
@@ -357,8 +543,11 @@ export default Plugin.define({
           theme={context.theme}
           run={(name, args) => tryRun(name, args, { sessionID: input.sessionID })}
         />
+        </box>
+        </Show>
       ),
     })
+    }
 
     // The market in focus, beside the prompt; click to reopen it.
     context.ui.slot({
@@ -378,6 +567,22 @@ export default Plugin.define({
 
   },
 })
+
+/** Keys while the tabs panel has focus: Esc returns to the chat, or closes the panel when it covers the chat. */
+function PanelKeys(props: { input: PanelInput; context: Plugin.Context }) {
+  props.context.keymap.layer(() => ({
+    enabled: () => props.input.focused,
+    commands: [
+      {
+        title: "Back to chat",
+        group: "Markets",
+        bind: "escape",
+        run: () => (props.input.presentation === "fullscreen" ? props.input.close() : props.context.keymap.dispatch("pane.focus.left")),
+      },
+    ],
+  }))
+  return null
+}
 
 function Panel(props: {
   input: PanelInput

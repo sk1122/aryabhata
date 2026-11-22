@@ -12,6 +12,10 @@ export function createPanelState() {
   const [current, setCurrent] = createSignal<PanelTarget>()
   const [requested, setRequested] = createSignal<PanelPresentation>("panel")
   const [width, setWidth] = createSignal(0)
+  // aryabhata: the width the open panel asked for, used until the trader drags its edge.
+  const [preferred, setPreferred] = createSignal<number>()
+  // aryabhata: a plugin panel that takes the place of the session sidebar, which then never shows.
+  const [sidebarReplaced, setSidebarReplaced] = createSignal(false)
   const canSplit = () => width() >= SESSION_PANEL_SPLIT_MIN_WIDTH
   const presentation = createMemo(() => (canSplit() ? requested() : "fullscreen"))
   return {
@@ -20,9 +24,13 @@ export function createPanelState() {
     canSplit,
     presentation,
     setWidth,
-    open(target: PanelTarget, presentation: PanelPresentation = "panel") {
+    preferred,
+    sidebarReplaced,
+    replaceSidebar: () => setSidebarReplaced(true),
+    open(target: PanelTarget, presentation: PanelPresentation = "panel", width?: number) {
       batch(() => {
         setRequested(presentation)
+        setPreferred(width)
         setCurrent((current) =>
           current?.plugin === target.plugin && current.name === target.name && current.sessionID === target.sessionID
             ? current

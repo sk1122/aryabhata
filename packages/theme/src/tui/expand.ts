@@ -50,6 +50,8 @@ function expandText(definition: TextDefinition | undefined): TextDefinition | un
     ...definition,
     muted: definition.muted ?? (definition.base ? "$text.base" : undefined),
     faint: definition.faint ?? (definition.muted || definition.base ? "$text.muted" : undefined),
+    // A theme without a link colour uses its interactive accent: the form field's selected state.
+    link: definition.link ?? (definition.formfield?.$selected || definition.formfield?.base ? "$text.formfield.$selected" : undefined),
     action: expandActions(definition.action, "text.action"),
     formfield: expandFormfield(definition.formfield, "text.formfield"),
     feedback: definition.feedback

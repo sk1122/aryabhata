@@ -1437,7 +1437,13 @@ function App() {
           <Show when={plugins.ready()}>
             <box flexGrow={1} minHeight={0} flexDirection="column">
               <Show when={tabsVisible() && !tabsVertical()}>
-                <SessionTabs />
+                {/* aryabhata: plugins may add a figure at the right end of the tab bar (the trader's balance). */}
+                <box flexDirection="row" flexShrink={0}>
+                  <box flexGrow={1} minWidth={0}>
+                    <SessionTabs />
+                  </box>
+                  <Slot path="tabs.right" input={{ sessionID: route.data.type === "session" ? route.data.sessionID : undefined }} />
+                </box>
               </Show>
               <Switch>
                 <Match when={route.data.type === "home"}>

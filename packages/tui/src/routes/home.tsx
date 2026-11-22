@@ -17,6 +17,8 @@ import { useExit } from "../context/exit"
 import { FadeInText } from "../component/fade-in-text"
 
 let once = false
+const HOME_PANEL_WIDTH = 56
+const HOME_PANEL_MIN_TERMINAL = 140
 const placeholder = {
   // aryabhata: trading examples instead of coding ones.
   normal: ["/search fed rate cut", "What moved in my portfolio today?", "Which markets price the next CPI print?"],
@@ -34,6 +36,9 @@ export function Home() {
   const location = useLocation()
   const dimensions = useTerminalDimensions()
   const [logoWidth, setLogoWidth] = createSignal(0)
+  // aryabhata: a plugin's right panel beside the home prompt, when the terminal is wide enough for both. The
+  // column takes the width of what the plugin draws, so it takes none when nothing is drawn.
+  const panelWidth = () => (dimensions().width >= HOME_PANEL_MIN_TERMINAL ? HOME_PANEL_WIDTH : 0)
   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
   const currentLocation = () => route.location ?? data.location.default()
   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
@@ -81,8 +86,10 @@ export function Home() {
 
   return (
     <>
+      <box flexGrow={1} minHeight={0} flexDirection="row">
       <box
         flexGrow={1}
+        minWidth={0}
         alignItems="center"
         paddingLeft={dimensions().width < 44 ? 1 : 2}
         paddingRight={dimensions().width < 44 ? 1 : 2}
@@ -103,6 +110,12 @@ export function Home() {
           <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
         </box>
         <box flexGrow={1} minHeight={0} />
+      </box>
+      <Show when={panelWidth() > 0}>
+        <box flexShrink={0} height="100%">
+          <Slot path="home.panel" input={{ width: panelWidth() }} />
+        </box>
+      </Show>
       </box>
       <box width="100%" flexShrink={0}>
         <Slot path="home.footer" />

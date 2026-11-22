@@ -174,6 +174,9 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/api/experimental/migration/v1") return json({ status: "completed" })
     // The prompt footer reads the routed session's goal from the goal plugin's RPC; no fixture sets one.
     if (url.pathname === "/api/rpc/opencode.goal/get") return json({ output: null })
+    // aryabhata: the trading plugin reads its account figure and panel flag at start; panel off keeps the rail.
+    if (url.pathname === "/api/rpc/aryabhata.trading/header")
+      return json({ output: { account: "paper", equity: 10_000, pnl: 0, panel: false } })
     throw new Error(`unexpected request: ${url.pathname}`)
   }
   fetch.preconnect = () => {}
