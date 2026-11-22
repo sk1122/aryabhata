@@ -84,7 +84,12 @@ export async function createAcpFixture(
         env: isolatedEnv(root, {
           USERPROFILE: root,
           OPENCODE_CONFIG: undefined,
-          OPENCODE_CONFIG_CONTENT: undefined,
+          // aryabhata: these engine tests drive the coding agents (shell, file reads, "general"
+          // subagent), which the trading harness hides or removes, so turn them back on here only.
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({
+            default_agent: "build",
+            agents: { build: { hidden: false }, general: { mode: "subagent" } },
+          }),
           OPENCODE_DISABLE_AUTOUPDATE: "true",
           OPENCODE_MODELS_PATH: models,
         }),

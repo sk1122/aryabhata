@@ -1,3 +1,4 @@
+// aryabhata: automation targets use the trading "researcher" subagent; the coding "general" agent is removed.
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
@@ -128,7 +129,7 @@ it.live(
             name: "orphan",
             directory: enabled,
             trigger: hourly,
-            action: { type: "prompt", prompt: "hello", to: { subagent: "general" } },
+            action: { type: "prompt", prompt: "hello", to: { subagent: "researcher" } },
           }),
         ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
         const triage = await api.experimental.automation.create({
@@ -138,12 +139,12 @@ it.live(
           action: {
             type: "prompt",
             prompt: "triage",
-            to: { subagent: "general" },
+            to: { subagent: "researcher" },
           },
         })
         expect(triage).toMatchObject({
           sessionID: session.id,
-          action: { to: { subagent: "general" } },
+          action: { to: { subagent: "researcher" } },
         })
         await api.experimental.automation.delete({ automationID: triage.id })
 
@@ -172,7 +173,7 @@ it.live(
               sessionID: session.id,
               name: "x",
               trigger: hourly,
-              action: { type: "prompt", prompt: "x", to: { session: session.id, subagent: "general" } },
+              action: { type: "prompt", prompt: "x", to: { session: session.id, subagent: "researcher" } },
             })
           ).status,
         ).toBe(400)
@@ -222,7 +223,7 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
 
     yield* Effect.promise(async () => {
       await fs.writeFile(path.join(dir, "opencode.json"), JSON.stringify({ experimental: { automations: true } }))
-      const session = await api.session.create({ location: { directory: dir } })
+      const session = await api.session.create({ location: { directory: dir }, agent: "build" }) // aryabhata: code mode needs the coding agent; desk cannot execute code
       const created = await api.experimental.automation.create({
         sessionID: session.id,
         name: "models",
@@ -283,7 +284,7 @@ it.live("starts one child for a due automation when two servers share a database
             sessionID: parent.id,
             name: "single leader",
             trigger: { type: "at", at: "in 80 millis" },
-            action: { type: "prompt", prompt: "single leader check", to: { subagent: "general" } },
+            action: { type: "prompt", prompt: "single leader check", to: { subagent: "researcher" } },
           })
           return created.id
         })

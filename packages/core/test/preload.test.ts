@@ -8,6 +8,7 @@ describe("Core test environment", () => {
     expect(process.env.NPM_CONFIG_AUDIT).toBe("false")
   })
 
+  // aryabhata: the fork uses its own app folder name.
   test("isolates global home and XDG roots", () => {
     const home = process.env.OPENCODE_TEST_HOME
     expect(home).toBeDefined()
@@ -15,10 +16,10 @@ describe("Core test environment", () => {
 
     expect(os.homedir()).toBe(home)
     expect(Global.Path.home).toBe(home)
-    expect(Global.Path.config).toBe(path.join(home, ".config", "opencode"))
-    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "opencode"))
-    expect(Global.Path.cache).toBe(path.join(home, ".cache", "opencode"))
-    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "opencode"))
+    expect(Global.Path.config).toBe(path.join(home, ".config", "aryabhata"))
+    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "aryabhata"))
+    expect(Global.Path.cache).toBe(path.join(home, ".cache", "aryabhata"))
+    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "aryabhata"))
     expect(os.tmpdir()).toBe(path.join(home, "tmp"))
     expect(process.env.OPENCODE_CONFIG_DIR).toBe(Global.Path.config)
     expect(process.env.OPENCODE_CONFIG).toBeUndefined()

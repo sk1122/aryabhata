@@ -12,6 +12,9 @@ export default Runtime.handler(
   Effect.fn("cli.upgrade")(
     function* (input) {
       intro("Upgrade")
+      // aryabhata: upgrading would install upstream opencode over this fork.
+      if (Updater.FORK_UPDATES_DISABLED)
+        return yield* Effect.fail(new Error("Upgrades are disabled in this build: it is a fork of opencode, and upgrading would replace it with upstream opencode."))
       const updater = yield* Updater.Service
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
       if (!method)

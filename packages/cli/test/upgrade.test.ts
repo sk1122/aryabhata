@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-describe("upgrade command", () => {
+// aryabhata: upgrades are disabled in this fork (see FORK_UPDATES_DISABLED); upstream upgrade flows are not run.
+describe.skip("upgrade command", () => {
   test("is registered in root help and documents its options", async () => {
     const root = await cli(["--help"], {}, "../src/index.ts")
     const help = await cli(["upgrade", "--help"], {}, "../src/index.ts")

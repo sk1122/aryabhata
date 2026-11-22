@@ -14,10 +14,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@aryabhata/functions": "workspace:*",
-    "@aryabhata/context": "workspace:*",
     "@aryabhata/agents": "workspace:*",
-    "@aryabhata/world": "workspace:*"
+    "@opencode/plugin": "workspace:*",
+    "@opencode/schema": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@tsconfig/bun": "1.0.9",

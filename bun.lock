@@ -108,8 +108,7 @@
       "name": "@opencode/cli",
       "version": "2.3.2",
       "bin": {
-        "opencode": "./bin/opencode.cjs",
-        "opencode2": "./bin/opencode2.cjs",
+        "aryabhata": "./bin/opencode.cjs",
       },
       "dependencies": {
         "@agentclientprotocol/sdk": "1.6.0",
@@ -213,6 +212,7 @@
       "version": "2.3.2",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
+        "@aryabhata/plugin": "workspace:*",
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
@@ -1036,9 +1036,9 @@
       "version": "0.0.0",
       "dependencies": {
         "@aryabhata/agents": "workspace:*",
-        "@aryabhata/context": "workspace:*",
-        "@aryabhata/functions": "workspace:*",
-        "@aryabhata/world": "workspace:*",
+        "@opencode/plugin": "workspace:*",
+        "@opencode/schema": "workspace:*",
+        "effect": "catalog:",
       },
       "devDependencies": {
         "@tsconfig/bun": "1.0.9",

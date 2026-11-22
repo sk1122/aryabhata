@@ -124,6 +124,9 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/cli/Updater") {}
 
+/** aryabhata: see `inspect`. */
+export const FORK_UPDATES_DISABLED: boolean = true
+
 export function decodePolicy(text: string): Policy | undefined {
   // The CLI only projects this host-level preference instead of initializing
   // the location-scoped server configuration graph.
@@ -605,6 +608,12 @@ const make = Effect.gen(function* () {
   })
 
   const inspect = Effect.fnUntraced(function* () {
+    // aryabhata: upstream opencode releases must never replace this fork. Update checks stay off
+    // until the harness ships its own release channel.
+    if (FORK_UPDATES_DISABLED) {
+      yield* Effect.logInfo("update check skipped", { reason: "fork", version: OPENCODE_VERSION })
+      return undefined
+    }
     if (OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
       yield* Effect.logInfo("update check skipped", {
         reason: OPENCODE_LOCAL ? "local-install" : "disabled",

@@ -9,7 +9,9 @@ import { roots } from "#global-roots"
 import { Flock } from "./flock.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 
-const app = "opencode"
+// aryabhata: own config, data, cache and state folders, so this fork never shares a database or
+// settings with an installed opencode.
+const app = "aryabhata"
 const { data, cache, config, state, tmp } = roots(app)
 
 const paths = {
