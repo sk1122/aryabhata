@@ -62,9 +62,41 @@ export interface Thesis {
   notes: string
   markets: string[]
   claims: Claim[]
+  closedReason?: string
+  outcome?: "right" | "wrong"
+  killTriggeredAt?: Date
   createdAt: Date
   updatedAt: Date
   file: string
+}
+
+/** The desk's own forecast, kept apart from the trader's and labelled as AI wherever it is shown. */
+export interface DeskForecast {
+  id: number
+  target: string
+  probability: number
+  rationale: string
+  marketPrice?: number
+  marketAsOf?: Date
+  sessionID?: string
+  createdAt: Date
+}
+
+export type DraftStatus = "open" | "saved" | "dismissed"
+
+/** A thesis the desk sees forming in a chat. It becomes a thesis only when the trader saves it. */
+export interface ThesisDraft {
+  id: string
+  sessionID: string
+  title: string
+  statement: string
+  kill?: string
+  horizon?: string
+  markets: string[]
+  body: string
+  status: DraftStatus
+  thesisId?: string
+  createdAt: Date
 }
 
 export interface Evidence {
@@ -79,6 +111,9 @@ export interface Evidence {
   sourceUrl?: string
   sourceKind: "web" | "post" | "script" | "note"
   linkId?: number
+  /** The chat it was filed in, and the possibility being explored when it was. */
+  sessionID?: string
+  branchId?: number
   seenAt: Date
   addedBy: string
   createdAt: Date
@@ -91,6 +126,17 @@ export interface Scored {
   marketBrier?: number
 }
 
+/** One resolved market, scored on the forecast that stood last: the trader's if newer, else the desk's. */
+export interface MarketScore {
+  target: string
+  by: "trader" | "desk"
+  probability: number
+  marketPrice?: number
+  outcome: 0 | 1
+  brier: number
+  marketBrier?: number
+}
+
 export interface Record {
   scored: Scored[]
   pending: number
@@ -98,7 +144,19 @@ export interface Record {
   marketBrier?: number
   /** Mean of (market Brier − trader Brier) over forecasts with a market price. Positive beats the market. */
   skill?: number
+  /** One score per resolved market, from the one forecast (desk or trader). */
+  markets: MarketScore[]
+  /** Markets where the forecast beat the market price at the same moment, of those with a price. */
+  beatMarket: { better: number; of: number }
+  /** How often things said at about this probability happened. Below 50% counts from the other side. */
+  bands: { from: number; to: number; count: number; happened: number }[]
+  /** Resolved markets where the trader replaced the desk's number, and how often theirs scored better. */
+  overrides: { resolved: number; betterThanDesk: number }
+  /** Enough resolved markets (20) for the numbers to mean something. */
+  enough: boolean
 }
+
+const ENOUGH = 20
 
 export class Views {
   readonly dir: string
@@ -189,6 +247,42 @@ export class Views {
     return rows.map(toForecast)
   }
 
+  /** Records the desk's forecast with the market price at this moment. */
+  async addDeskForecast(input: { target: string; probability: number; rationale: string; sessionID?: string }): Promise<DeskForecast> {
+    if (!(input.probability > 0 && input.probability < 1)) throw new Error("probability must be between 0 and 1")
+    if (!input.rationale.trim()) throw new Error("say why, in one or two sentences")
+    const quote = input.target.startsWith("user:") ? undefined : await this.world.quote(input.target)
+    const mid = quote?.mid ?? (quote?.bid !== undefined && quote?.ask !== undefined ? (quote.bid + quote.ask) / 2 : quote?.last)
+    const result = this.db
+      .query(
+        `insert into desk_forecast (target, probability, rationale, market_price, market_as_of, session_id, created_at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.target, input.probability, input.rationale.trim(), mid ?? null, quote?.asOf.getTime() ?? null, input.sessionID ?? null, this.now().getTime())
+    return this.deskForecasts().find((f) => f.id === Number(result.lastInsertRowid))!
+  }
+
+  deskForecasts(target?: string): DeskForecast[] {
+    const rows = target
+      ? this.db.query<DeskForecastRow, [string]>("select * from desk_forecast where target = ? order by created_at, id").all(target)
+      : this.db.query<DeskForecastRow, []>("select * from desk_forecast order by created_at, id").all()
+    return rows.map(toDeskForecast)
+  }
+
+  /**
+   * The one forecast shown for a market: the trader's latest when it is newer than the desk's,
+   * otherwise the desk's latest. `at` looks back to what stood at that moment.
+   */
+  forecastOf(target: string, at?: Date) {
+    const before = (d: Date) => !at || d.getTime() <= at.getTime()
+    const trader = this.forecasts(target).filter((f) => before(f.createdAt)).at(-1)
+    const desk = this.deskForecasts(target).filter((f) => before(f.createdAt)).at(-1)
+    if (trader && (!desk || trader.createdAt.getTime() >= desk.createdAt.getTime()))
+      return { probability: trader.probability, by: "trader" as const, at: trader.createdAt, marketPrice: trader.marketPrice }
+    if (desk) return { probability: desk.probability, by: "desk" as const, at: desk.createdAt, marketPrice: desk.marketPrice }
+    return undefined
+  }
+
   private forecastById(id: number) {
     const row = this.db.query<ForecastRow, [number]>("select * from forecast where id = ?").get(id)
     return row ? toForecast(row) : undefined
@@ -226,6 +320,60 @@ export class Views {
     this.touch(thesis.id)
     this.write(thesis.id)
     return this.require(thesis.id).claims.find((c) => c.id === id)!
+  }
+
+  /** Closes a thesis with the reason ("replaced by the hike thesis"). */
+  closeThesis(thesisId: string, reason: string) {
+    const thesis = this.require(thesisId)
+    this.db.query("update thesis set status = 'closed', closed_reason = ? where id = ?").run(reason.trim(), thesis.id)
+    this.touch(thesis.id)
+    return this.write(thesis.id)
+  }
+
+  /** Whether a thesis turned out right, once its markets resolved. */
+  setOutcome(thesisId: string, outcome: "right" | "wrong") {
+    const thesis = this.require(thesisId)
+    this.db.query("update thesis set outcome = ? where id = ?").run(outcome, thesis.id)
+    this.touch(thesis.id)
+    return this.thesis(thesis.id)!
+  }
+
+  /** Records that the thesis's "wrong if" condition happened. */
+  markKill(thesisId: string, at: Date) {
+    const thesis = this.require(thesisId)
+    this.db.query("update thesis set kill_triggered_at = ? where id = ?").run(at.getTime(), thesis.id)
+    this.touch(thesis.id)
+    return this.thesis(thesis.id)!
+  }
+
+  // ----- drafts -----
+
+  saveDraft(input: { sessionID: string; title: string; statement: string; kill?: string; horizon?: string; markets: string[]; body: string }): ThesisDraft {
+    const id = this.unique("thesis_draft", "id", `draft-${slugify(input.title)}`)
+    this.db
+      .query(
+        `insert into thesis_draft (id, session_id, title, statement, kill, horizon, markets, body, status, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      )
+      .run(id, input.sessionID, input.title, input.statement, input.kill ?? null, input.horizon ?? null, JSON.stringify(input.markets), input.body, this.now().getTime())
+    return this.drafts({}).find((d) => d.id === id)!
+  }
+
+  drafts(filter: { sessionID?: string; status?: DraftStatus }): ThesisDraft[] {
+    const clauses = [
+      filter.sessionID ? ["session_id = ?", filter.sessionID] : undefined,
+      filter.status ? ["status = ?", filter.status] : undefined,
+    ].filter((c): c is [string, string] => Boolean(c))
+    const where = clauses.length ? `where ${clauses.map((c) => c[0]).join(" and ")}` : ""
+    return this.db
+      .query<DraftRow, string[]>(`select * from thesis_draft ${where} order by created_at desc, rowid desc`)
+      .all(...clauses.map((c) => c[1]))
+      .map(toDraft)
+  }
+
+  settleDraft(id: string, status: "saved" | "dismissed", thesisId?: string) {
+    if (!this.drafts({}).some((d) => d.id === id)) throw new Error(`no draft ${id}`)
+    this.db.query("update thesis_draft set status = ?, thesis_id = ? where id = ?").run(status, thesisId ?? null, id)
   }
 
   linkMarket(thesisId: string, target: string) {
@@ -282,6 +430,8 @@ export class Views {
     sourceKind: Evidence["sourceKind"]
     seenAt?: Date
     addedBy: string
+    sessionID?: string
+    branchId?: number
   }): Evidence {
     const claimId = input.claimId ? clean(input.claimId) : undefined
     const claim = claimId
@@ -300,8 +450,8 @@ export class Views {
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at, session_id, branch_id)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         thesisId ?? null,
@@ -317,13 +467,17 @@ export class Views {
         (input.seenAt ?? this.now()).getTime(),
         input.addedBy,
         at,
+        input.sessionID ?? null,
+        input.branchId ?? null,
       )
     return this.evidence({}).find((e) => e.id === Number(result.lastInsertRowid))!
   }
 
-  evidence(filter: { thesisId?: string; claimId?: string; target?: string; linkId?: number }): Evidence[] {
+  evidence(filter: { thesisId?: string; claimId?: string; target?: string; linkId?: number; sessionID?: string; branchId?: number }): Evidence[] {
     const clauses = [
       filter.linkId !== undefined ? ["link_id = ?", String(filter.linkId)] : undefined,
+      filter.branchId !== undefined ? ["branch_id = ?", String(filter.branchId)] : undefined,
+      filter.sessionID ? ["session_id = ?", filter.sessionID] : undefined,
       filter.thesisId ? ["thesis_id = ?", filter.thesisId] : undefined,
       filter.claimId ? ["claim_id = ?", filter.claimId] : undefined,
       filter.target ? ["target = ?", filter.target] : undefined,
@@ -356,13 +510,69 @@ export class Views {
     })
     const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined)
     const withMarket = scored.filter((s) => s.marketBrier !== undefined)
+    const markets = await this.marketScores()
+    const priced = markets.filter((m) => m.marketBrier !== undefined)
     return {
       scored,
       pending: forecasts.length - scored.length,
       brier: mean(scored.map((s) => s.brier)),
       marketBrier: mean(withMarket.map((s) => s.marketBrier!)),
       skill: mean(withMarket.map((s) => s.marketBrier! - s.brier)),
+      markets,
+      beatMarket: { better: priced.filter((m) => m.brier < m.marketBrier!).length, of: priced.length },
+      bands: [0.5, 0.6, 0.7, 0.8, 0.9].map((from) => {
+        const inBand = markets.filter((m) => {
+          const said = Math.max(m.probability, 1 - m.probability)
+          return said >= from && (said < from + 0.1 || (from === 0.9 && said <= 1))
+        })
+        return {
+          from,
+          to: Math.round((from + 0.1) * 10) / 10,
+          count: inBand.length,
+          happened: inBand.filter((m) => (m.probability >= 0.5 ? m.outcome === 1 : m.outcome === 0)).length,
+        }
+      }),
+      overrides: await this.overrides(),
+      enough: markets.length >= ENOUGH,
     }
+  }
+
+  /** Every resolved market with a forecast, scored on the forecast that stood last. */
+  private async marketScores(): Promise<MarketScore[]> {
+    const targets = new Set([...this.forecasts().map((f) => f.target), ...this.deskForecasts().map((f) => f.target)])
+    const scores = await Promise.all(
+      [...targets].map(async (target): Promise<MarketScore[]> => {
+        const outcome = await this.outcome(target)
+        const forecast = this.forecastOf(target)
+        if (outcome === undefined || !forecast) return []
+        return [
+          {
+            target,
+            by: forecast.by,
+            probability: forecast.probability,
+            marketPrice: forecast.marketPrice,
+            outcome,
+            brier: (forecast.probability - outcome) ** 2,
+            marketBrier: forecast.marketPrice === undefined ? undefined : (forecast.marketPrice - outcome) ** 2,
+          },
+        ]
+      }),
+    )
+    return scores.flat()
+  }
+
+  /** Resolved markets where the trader's last number replaced a desk number, and whose scored better. */
+  private async overrides() {
+    const pairs = await Promise.all(
+      [...new Set(this.forecasts().map((f) => f.target))].map(async (target) => {
+        const trader = this.forecasts(target).at(-1)!
+        const desk = this.deskForecasts(target).filter((f) => f.createdAt.getTime() <= trader.createdAt.getTime()).at(-1)
+        const outcome = desk ? await this.outcome(target) : undefined
+        return desk && outcome !== undefined ? [{ trader: (trader.probability - outcome) ** 2, desk: (desk.probability - outcome) ** 2 }] : []
+      }),
+    )
+    const resolved = pairs.flat()
+    return { resolved: resolved.length, betterThanDesk: resolved.filter((p) => p.trader < p.desk).length }
   }
 
   private async outcome(target: string): Promise<0 | 1 | undefined> {
@@ -469,6 +679,9 @@ export class Views {
       notes: row.notes,
       markets,
       claims,
+      closedReason: row.closed_reason ?? undefined,
+      outcome: (row.outcome ?? undefined) as Thesis["outcome"],
+      killTriggeredAt: row.kill_triggered_at === null ? undefined : new Date(row.kill_triggered_at),
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
       file: this.fileOf(row.id),
@@ -497,7 +710,7 @@ export class Views {
     this.db.query("update thesis set updated_at = ? where id = ?").run(this.now().getTime(), id)
   }
 
-  private unique(table: "thesis" | "user_event", column: "id" | "slug", base: string) {
+  private unique(table: "thesis" | "user_event" | "thesis_draft", column: "id" | "slug", base: string) {
     const taken = (candidate: string) => Boolean(this.db.query(`select 1 from ${table} where ${column} = ?`).get(candidate))
     if (!taken(base)) return base
     for (let n = 2; ; n++) if (!taken(`${base}-${n}`)) return `${base}-${n}`
@@ -597,6 +810,32 @@ interface ThesisRow {
   created_at: number
   updated_at: number
   file_mtime: number | null
+  closed_reason: string | null
+  outcome: string | null
+  kill_triggered_at: number | null
+}
+interface DeskForecastRow {
+  id: number
+  target: string
+  probability: number
+  rationale: string
+  market_price: number | null
+  market_as_of: number | null
+  session_id: string | null
+  created_at: number
+}
+interface DraftRow {
+  id: string
+  session_id: string
+  title: string
+  statement: string
+  kill: string | null
+  horizon: string | null
+  markets: string
+  body: string
+  status: string
+  thesis_id: string | null
+  created_at: number
 }
 interface ClaimRow {
   id: string
@@ -618,6 +857,8 @@ interface EvidenceRow {
   source_url: string | null
   source_kind: string
   link_id: number | null
+  session_id: string | null
+  branch_id: number | null
   seen_at: number
   added_by: string
   created_at: number
@@ -648,6 +889,33 @@ function toForecast(row: ForecastRow): Forecast {
     createdAt: new Date(row.created_at),
   }
 }
+function toDeskForecast(row: DeskForecastRow): DeskForecast {
+  return {
+    id: row.id,
+    target: row.target,
+    probability: row.probability,
+    rationale: row.rationale,
+    marketPrice: row.market_price ?? undefined,
+    marketAsOf: row.market_as_of === null ? undefined : new Date(row.market_as_of),
+    sessionID: row.session_id ?? undefined,
+    createdAt: new Date(row.created_at),
+  }
+}
+function toDraft(row: DraftRow): ThesisDraft {
+  return {
+    id: row.id,
+    sessionID: row.session_id,
+    title: row.title,
+    statement: row.statement,
+    kill: row.kill ?? undefined,
+    horizon: row.horizon ?? undefined,
+    markets: JSON.parse(row.markets) as string[],
+    body: row.body,
+    status: row.status as DraftStatus,
+    thesisId: row.thesis_id ?? undefined,
+    createdAt: new Date(row.created_at),
+  }
+}
 function toClaim(row: ClaimRow): Claim {
   return {
     id: row.id,
@@ -671,6 +939,8 @@ function toEvidence(row: EvidenceRow): Evidence {
     sourceUrl: row.source_url ?? undefined,
     sourceKind: row.source_kind as Evidence["sourceKind"],
     linkId: row.link_id ?? undefined,
+    sessionID: row.session_id ?? undefined,
+    branchId: row.branch_id ?? undefined,
     seenAt: new Date(row.seen_at),
     addedBy: row.added_by,
     createdAt: new Date(row.created_at),

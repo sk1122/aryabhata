@@ -25,7 +25,7 @@ export const DEFAULT_LIMITS = {
   cluster: 0.5,
   /** No new buys once equity is this far below where the day started. */
   day_loss: 0.05,
-  /** No buying above your own latest forecast. */
+  /** No buying above the forecast: yours when it is the latest, else the desk's. */
   above_forecast: 1,
 } as const
 
@@ -43,6 +43,8 @@ export interface OrderPreview {
   side: Side
   shares: number
   avgPrice: number
+  /** The book levels the fill takes, best first. */
+  levels: { price: number; shares: number }[]
   /** Shares × average price. */
   notional: number
   fee: number
@@ -71,6 +73,28 @@ export interface PaperPosition {
   /** Settled: the market resolved and the payout is in cash. */
   settled?: { payout: number; value: number }
   thesisIds: string[]
+}
+
+/** A limit order waiting for the price; when filled it points at the paper order it became. */
+export interface RestingOrder {
+  id: number
+  instrumentId: string
+  side: Side
+  shares: number
+  limitPrice: number
+  thesisId?: string
+  status: "open" | "filled" | "cancelled"
+  orderId?: number
+  placedBy: string
+  createdAt: Date
+}
+
+/** How much of a limit is used: the largest event or cluster as a share of equity. */
+export interface Measure {
+  id: string
+  title: string
+  used: number
+  limit: number
 }
 
 export interface PaperBook {
@@ -133,6 +157,7 @@ export class Paper {
       side: input.side,
       shares: fill.shares,
       avgPrice,
+      levels: fill.levels,
       notional: fill.notional,
       fee,
       cash,
@@ -176,7 +201,80 @@ export class Paper {
         input.by,
         this.now().getTime(),
       )
-    return preview
+    const orderId = this.db.query<{ id: number }, []>("select last_insert_rowid() as id").get()!.id
+    return { ...preview, orderId }
+  }
+
+  // ----- limit orders -----
+
+  /** Rests a limit order: it fills, whole, once the book offers the full size at the limit or better. */
+  async rest(input: { instrumentId: string; side: Side; shares: number; limitPrice: number; thesisId?: string; by: string }): Promise<RestingOrder> {
+    if (!(input.shares > 0)) throw new Error("say how many shares")
+    if (!(input.limitPrice > 0 && input.limitPrice < 1)) throw new Error("a limit price is between 0 and 1")
+    const instrument = await this.world.instrument(input.instrumentId)
+    if (input.side === "sell") {
+      const held = this.held().find((p) => p.instrumentId === input.instrumentId)?.shares ?? 0
+      if (held + 1e-9 < input.shares) throw new Error(`you hold ${round(held)} paper shares of ${instrument.ticker}`)
+    }
+    const at = this.now().getTime()
+    const result = this.db
+      .query(
+        `insert into paper_limit (epoch, instrument_id, side, shares, limit_price, thesis_id, status, placed_by, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+      )
+      .run(this.ensure().epoch, input.instrumentId, input.side, input.shares, input.limitPrice, input.thesisId ?? this.thesisFor(input.instrumentId) ?? null, input.by, at, at)
+    return this.limitById(Number(result.lastInsertRowid))!
+  }
+
+  cancel(id: number): RestingOrder {
+    const order = this.limitById(id)
+    if (!order) throw new Error(`no limit order ${id}`)
+    if (order.status !== "open") throw new Error(`limit order ${id} is already ${order.status}`)
+    this.db.query("update paper_limit set status = 'cancelled', updated_at = ? where id = ?").run(this.now().getTime(), id)
+    return this.limitById(id)!
+  }
+
+  /** This epoch's open limit orders, oldest first. */
+  resting(): RestingOrder[] {
+    return this.db
+      .query<LimitRow, [number]>("select * from paper_limit where epoch = ? and status = 'open' order by id")
+      .all(this.ensure().epoch)
+      .map(toResting)
+  }
+
+  /**
+   * Fills the open limit orders the book now crosses, one at a time so each sees the cash the last
+   * one left. An order that cannot fill (not enough at the limit, not enough cash) stays open.
+   * Returns how many filled.
+   */
+  async sweep(): Promise<number> {
+    const filled = await this.resting().reduce(async (count, order) => {
+      const done = await count
+      const book = await this.world.book(order.instrumentId).catch(() => undefined)
+      if (!book) return done
+      const side = order.side === "buy" ? book.asks : book.bids
+      const available = side
+        .filter((level) => (order.side === "buy" ? level.price <= order.limitPrice + 1e-9 : level.price >= order.limitPrice - 1e-9))
+        .reduce((sum, level) => sum + level.size, 0)
+      if (available + 1e-9 < order.shares) return done
+      const placed = await this.place({
+        instrumentId: order.instrumentId,
+        side: order.side,
+        shares: order.shares,
+        thesisId: order.thesisId,
+        override: true,
+        by: `limit #${order.id}`,
+      }).catch(() => undefined)
+      if (!placed) return done
+      this.db.query("update paper_limit set status = 'filled', order_id = ?, updated_at = ? where id = ?").run(placed.orderId, this.now().getTime(), order.id)
+      return done + 1
+    }, Promise.resolve(0))
+    return filled
+  }
+
+  private limitById(id: number) {
+    const row = this.db.query<LimitRow, [number]>("select * from paper_limit where id = ?").get(id)
+    return row ? toResting(row) : undefined
   }
 
   /** Cash, equity and positions now. Markets that resolved are settled into cash. */
@@ -282,6 +380,70 @@ export class Paper {
     return { equity: summary.equity, events: sum("event"), clusters: sum("cluster").filter((c) => c.tickers.length > 1 || this.clusterSize(c.id) > 1) }
   }
 
+  /**
+   * How much of each limit the book uses now: the largest event, the largest linked cluster, and the
+   * loss since the day started. The same exposure numbers drive the limit check on orders.
+   */
+  async measure(book?: PaperBook): Promise<{ event: Measure; cluster: Measure; dayLoss: { used: number; limit: number } }> {
+    const summary = book ?? (await this.book())
+    const exposure = await this.exposure(summary)
+    const limits = this.limits()
+    const share = (value: number) => (summary.equity > 0 ? value / summary.equity : 0)
+    const event = exposure.events[0]
+    const cluster = exposure.clusters[0]
+    return {
+      event: { id: event?.id ?? "", title: event ? this.eventTitle(event.id) : "", used: share(event?.value ?? 0), limit: limits.event },
+      cluster: { id: cluster?.id ?? "", title: cluster ? this.clusterTitle(cluster.id) : "", used: share(cluster?.value ?? 0), limit: limits.cluster },
+      dayLoss: { used: Math.max(0, summary.dayStartEquity > 0 ? 1 - summary.equity / summary.dayStartEquity : 0), limit: limits.day_loss },
+    }
+  }
+
+  /** What a thesis made: realised on what was sold, open on what is still held, from its own orders. */
+  async thesisPnl(thesisId: string) {
+    const orders = this.orders().filter((o) => o.thesis_id === thesisId)
+    const marks = new Map((await this.positions()).map((p) => [p.instrumentId, p.mark]))
+    const byInstrument = [...Map.groupBy(orders, (o) => o.instrument_id).entries()].map(([instrumentId, list]) => {
+      const state = list.reduce(
+        (acc, o) => {
+          if (o.side === "buy") return { ...acc, shares: acc.shares + o.shares, cost: acc.cost + o.shares * o.avg_price + o.fee }
+          const avg = acc.shares ? acc.cost / acc.shares : 0
+          return { shares: acc.shares - o.shares, cost: acc.cost - avg * o.shares, realised: acc.realised + o.shares * o.avg_price - o.fee - avg * o.shares }
+        },
+        { shares: 0, cost: 0, realised: 0 },
+      )
+      const mark = marks.get(instrumentId)
+      return { ...state, open: state.shares > 1e-9 && mark !== undefined ? state.shares * mark - state.cost : 0 }
+    })
+    return {
+      open: byInstrument.reduce((sum, i) => sum + i.open, 0),
+      realised: byInstrument.reduce((sum, i) => sum + i.realised, 0),
+      positions: byInstrument.filter((i) => i.shares > 1e-9).length,
+      trades: orders.length,
+    }
+  }
+
+  /**
+   * Whether the price moved the trader's way after each buy: the price a week later (or now, for
+   * buys younger than a week) against the price paid.
+   */
+  entries() {
+    const week = 7 * 24 * 60 * 60 * 1000
+    const buys = this.orders().filter((o) => o.side === "buy")
+    const judged = buys.flatMap((o) => {
+      const young = this.now().getTime() - o.created_at < week
+      const later = young
+        ? this.world.storedQuote(o.instrument_id)
+        : this.db
+            .query<{ mid: number | null; last: number | null; bid: number | null }, [string, number]>(
+              "select mid, last, bid from quote where instrument_id = ? and as_of >= ? order by as_of limit 1",
+            )
+            .get(o.instrument_id, o.created_at + week) ?? undefined
+      const price = later?.mid ?? later?.last ?? later?.bid ?? undefined
+      return price === undefined || price === null ? [] : [{ moved: price > o.avg_price, young }]
+    })
+    return { movedYourWay: judged.filter((j) => j.moved).length, of: judged.length, young: judged.filter((j) => j.young).length }
+  }
+
   private async check(order: OrderPreview, book: PaperBook): Promise<Breach[]> {
     const limits = this.limits()
     const exposure = await this.exposure(book)
@@ -305,15 +467,18 @@ export class Paper {
     return breaches
   }
 
-  /** Your latest probability that this outcome pays: your forecast on it, or one minus your forecast on its other side. */
+  /**
+   * The probability that this outcome pays, from the one forecast (the trader's if newest, else the
+   * desk's): on this outcome, or one minus the forecast on its other side.
+   */
   private async forecastFor(instrumentId: string) {
-    const own = this.world.views.forecasts(instrumentId).at(-1)
+    const own = this.world.views.forecastOf(instrumentId)
     if (own) return own.probability
     const instrument = await this.world.instrument(instrumentId)
     if (!instrument.eventId) return undefined
     const siblings = (await this.world.event(instrument.eventId)).instrumentIds.filter((id) => id !== instrumentId)
     if (siblings.length !== 1) return undefined
-    const other = this.world.views.forecasts(siblings[0]!).at(-1)
+    const other = this.world.views.forecastOf(siblings[0]!)
     return other ? 1 - other.probability : undefined
   }
 
@@ -365,6 +530,23 @@ export class Paper {
     return seen
   }
 
+  /** A group's or market's title, for "Largest event, Hormuz reopening". */
+  private eventTitle(id: string) {
+    return (
+      this.world.group(id)?.title ??
+      this.db.query<{ title: string }, [string]>("select title from event where id = ?").get(id)?.title ??
+      id
+    )
+  }
+
+  /** A cluster named by its first two markets on the map: "Fed decision and Core PCE". */
+  private clusterTitle(id: string) {
+    const titles = [...this.component(id)]
+      .filter((node) => !node.startsWith("driver:"))
+      .flatMap((node) => this.db.query<{ title: string }, [string]>("select title from map_node where id = ?").get(node)?.title ?? [])
+    return titles.length ? titles.slice(0, 2).join(" and ") : this.eventTitle(id)
+  }
+
   private account() {
     return this.db.query<AccountRow, []>("select * from paper_account where id = 1").get() ?? undefined
   }
@@ -385,9 +567,13 @@ export function walk(levels: BookLevel[], shares?: number, usd?: number) {
     (acc, level) => {
       const wantShares = shares !== undefined ? shares - acc.shares : usd !== undefined ? (usd - acc.notional) / level.price : level.size
       const take = Math.max(0, Math.min(level.size, wantShares))
-      return { shares: acc.shares + take, notional: acc.notional + take * level.price }
+      return {
+        shares: acc.shares + take,
+        notional: acc.notional + take * level.price,
+        levels: take > 1e-9 ? [...acc.levels, { price: level.price, shares: take }] : acc.levels,
+      }
     },
-    { shares: 0, notional: 0 },
+    { shares: 0, notional: 0, levels: [] as { price: number; shares: number }[] },
   )
 }
 
@@ -423,4 +609,32 @@ interface OrderRow {
   breaches: string | null
   placed_by: string
   created_at: number
+}
+
+interface LimitRow {
+  id: number
+  instrument_id: string
+  side: Side
+  shares: number
+  limit_price: number
+  thesis_id: string | null
+  status: string
+  order_id: number | null
+  placed_by: string
+  created_at: number
+}
+
+function toResting(row: LimitRow): RestingOrder {
+  return {
+    id: row.id,
+    instrumentId: row.instrument_id,
+    side: row.side,
+    shares: row.shares,
+    limitPrice: row.limit_price,
+    thesisId: row.thesis_id ?? undefined,
+    status: row.status as RestingOrder["status"],
+    orderId: row.order_id ?? undefined,
+    placedBy: row.placed_by,
+    createdAt: new Date(row.created_at),
+  }
 }

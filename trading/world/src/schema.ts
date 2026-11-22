@@ -7,7 +7,7 @@
  * Quotes, books and position snapshots are appended, never overwritten, so
  * "what was the price when I made this forecast?" always has an answer.
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 export const DDL = `
 create table if not exists meta (key text primary key, value text not null);
@@ -337,4 +337,85 @@ create table if not exists risk_limit (
   rule text primary key,
   value real not null
 );
+
+-- The markets a chat touched: one row per chat and market, with the Yes price at the first touch.
+create table if not exists chat_market (
+  session_id text not null,
+  event_id text not null,
+  via text not null,
+  price_at real,
+  first_seen integer not null,
+  last_seen integer not null,
+  primary key (session_id, event_id)
+);
+create index if not exists chat_market_event on chat_market (event_id);
+
+-- The desk's forecast on a market, with the market price at that moment. Never edited.
+create table if not exists desk_forecast (
+  id integer primary key autoincrement,
+  target text not null,
+  probability real not null,
+  rationale text not null,
+  market_price real,
+  market_as_of integer,
+  session_id text,
+  created_at integer not null
+);
+create index if not exists desk_forecast_target on desk_forecast (target, created_at);
+create trigger if not exists desk_forecast_no_update before update on desk_forecast
+  begin select raise(abort, 'desk forecasts are append-only'); end;
+create trigger if not exists desk_forecast_no_delete before delete on desk_forecast
+  begin select raise(abort, 'desk forecasts are append-only'); end;
+
+-- Resolving cases worked out from a market's rules, kept until the rules text changes (fingerprint).
+create table if not exists resolving_case (
+  event_id text primary key,
+  fingerprint text not null,
+  cases text not null,
+  clause text,
+  created_at integer not null
+);
+
+-- What an agent did while exploring a route: one line per search, read or evidence item.
+create table if not exists branch_step (
+  id integer primary key autoincrement,
+  branch_id integer not null,
+  kind text not null,
+  text text not null,
+  at integer not null
+);
+create index if not exists branch_step_branch on branch_step (branch_id, at);
+
+-- A thesis the desk sees taking shape in a chat, before the trader saves it.
+create table if not exists thesis_draft (
+  id text primary key,
+  session_id text not null,
+  title text not null,
+  statement text not null,
+  kill text,
+  horizon text,
+  markets text not null,
+  body text not null,
+  status text not null,
+  thesis_id text,
+  created_at integer not null
+);
+create index if not exists thesis_draft_session on thesis_draft (session_id, status);
+
+-- Paper limit orders waiting for the price. A filled one points at the paper_order it became.
+create table if not exists paper_limit (
+  id integer primary key autoincrement,
+  epoch integer not null,
+  instrument_id text not null,
+  side text not null,
+  shares real not null,
+  limit_price real not null,
+  thesis_id text,
+  status text not null,
+  order_id integer,
+  placed_by text not null,
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists paper_limit_open on paper_limit (status, instrument_id);
 `

@@ -14,7 +14,9 @@ import type { World } from "./world"
 
 export type Effect = "raises" | "lowers"
 export type LinkStatus = "proposed" | "accepted" | "retired"
-export type BranchState = "open" | "explored" | "ruled_out"
+export type BranchState = "open" | "exploring" | "explored" | "ruled_out"
+export type Stance = "against" | "for"
+export type StepKind = "search" | "fetch" | "evidence" | "summary"
 
 export interface MapNode {
   /** A market's event id, or `driver:<slug>` for something that is not a market. */
@@ -48,7 +50,45 @@ export interface Branch {
   /** The market moved 5 points or more since the branch was last looked at. */
   stale: boolean
   priceAt?: number
+  /** The agent exploring or that explored it, and the chat it did that in. */
+  agent?: string
+  subagentSessionID?: string
+  /** Opened against (or for) the view the chat leans to. */
+  stance?: Stance
+  /** The desk's forecast for a market if this possibility comes true. */
+  ifTarget?: string
+  ifProbability?: number
   updatedAt: Date
+}
+
+export interface BranchStep {
+  kind: StepKind
+  text: string
+  at: Date
+}
+
+/** A market a chat touched, with its Yes price when the chat first did. */
+export interface ChatMarket {
+  sessionID: string
+  eventId: string
+  via: "trader" | "desk"
+  priceAt?: number
+  firstSeen: Date
+  lastSeen: Date
+}
+
+export interface Case {
+  case: string
+  resolves: "yes" | "no"
+}
+
+/** Cases worked out from a market's rules, and the clause that decides it, quoted from the rules. */
+export interface ResolvingCases {
+  eventId: string
+  fingerprint: string
+  cases: Case[]
+  clause?: string
+  createdAt: Date
 }
 
 export interface Note {
@@ -179,7 +219,7 @@ export class Research {
   // ----- explorations -----
 
   /** Opens a possibility in a chat's exploration, under a parent or as a new root. */
-  openBranch(sessionID: string, input: { title: string; parent?: number; ticker?: string }) {
+  openBranch(sessionID: string, input: { title: string; parent?: number; ticker?: string; stance?: Stance }) {
     if (input.parent !== undefined && !this.branchById(input.parent, sessionID)) throw new Error(`no branch ${input.parent} in this chat`)
     const same = this.tree(sessionID).find((b) => b.parentId === input.parent && b.title.toLowerCase() === input.title.trim().toLowerCase())
     if (same) return same
@@ -188,10 +228,19 @@ export class Research {
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into branch (session_id, parent_id, title, target, state, price_at, created_at, updated_at)
-         values (?, ?, ?, ?, 'open', ?, ?, ?)`,
+        `insert into branch (session_id, parent_id, title, target, state, price_at, stance, created_at, updated_at)
+         values (?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
       )
-      .run(sessionID, input.parent ?? null, input.title.trim(), target ?? null, target ? this.price(target) ?? null : null, at, at)
+      .run(
+        sessionID,
+        input.parent ?? null,
+        input.title.trim(),
+        target ?? null,
+        target ? this.price(target) ?? null : null,
+        input.stance ?? null,
+        at,
+        at,
+      )
     return this.branchById(Number(result.lastInsertRowid), sessionID)!
   }
 
@@ -204,6 +253,44 @@ export class Research {
       .query("update branch set state = ?, reason = ?, price_at = ?, updated_at = ? where id = ?")
       .run(state, reason ?? null, branch.target ? this.price(branch.target) ?? branch.priceAt ?? null : null, this.now().getTime(), id)
     return this.branchById(id, sessionID)!
+  }
+
+  /** Ties a possibility to the subagent exploring it; it shows as exploring until settled. */
+  linkSubagent(branchId: number, childSessionID: string, agent: string) {
+    if (!this.rowById(branchId)) throw new Error(`no branch ${branchId}`)
+    this.db
+      .query("update branch set subagent_session_id = ?, agent = ?, state = 'exploring', updated_at = ? where id = ?")
+      .run(childSessionID, agent, this.now().getTime(), branchId)
+    return this.toBranch(this.rowById(branchId)!)
+  }
+
+  /** The possibility a subagent's chat is exploring, if any. */
+  branchForSession(childSessionID: string) {
+    const row = this.db
+      .query<BranchRow, [string]>("select * from branch where subagent_session_id = ? order by id desc limit 1")
+      .get(childSessionID)
+    return row ? this.toBranch(row) : undefined
+  }
+
+  addStep(branchId: number, kind: StepKind, text: string) {
+    this.db.query("insert into branch_step (branch_id, kind, text, at) values (?, ?, ?, ?)").run(branchId, kind, text.trim(), this.now().getTime())
+  }
+
+  steps(branchId: number): BranchStep[] {
+    return this.db
+      .query<{ kind: string; text: string; at: number }, [number]>("select kind, text, at from branch_step where branch_id = ? order by at, id")
+      .all(branchId)
+      .map((row) => ({ kind: row.kind as StepKind, text: row.text, at: new Date(row.at) }))
+  }
+
+  /** Records the desk's forecast for a market if this possibility comes true. */
+  setIf(branchId: number, ticker: string, probability: number) {
+    if (!this.rowById(branchId)) throw new Error(`no branch ${branchId}`)
+    if (!(probability > 0 && probability < 1)) throw new Error("probability must be between 0 and 1")
+    const target = this.world.resolve(ticker)
+    if (!target) throw new Error(`unknown ticker ${ticker}`)
+    this.db.query("update branch set if_target = ?, if_probability = ?, updated_at = ? where id = ?").run(target, probability, this.now().getTime(), branchId)
+    return this.toBranch(this.rowById(branchId)!)
   }
 
   tree(sessionID: string): Branch[] {
@@ -237,6 +324,54 @@ export class Research {
           stale: branches.filter((b) => b.stale).length,
         }
       })
+  }
+
+  // ----- the markets a chat touched -----
+
+  /** Notes that a chat touched a market. The first touch keeps its price; later touches update the time. */
+  markChat(sessionID: string, eventId: string, via: "trader" | "desk", priceAt?: number) {
+    const at = this.now().getTime()
+    this.db
+      .query(
+        `insert into chat_market (session_id, event_id, via, price_at, first_seen, last_seen) values (?, ?, ?, ?, ?, ?)
+         on conflict (session_id, event_id) do update set last_seen = excluded.last_seen`,
+      )
+      .run(sessionID, eventId, via, priceAt ?? null, at, at)
+  }
+
+  /** The markets a chat touched, the most recently touched first. */
+  chatMarkets(sessionID: string): ChatMarket[] {
+    return this.db
+      .query<ChatMarketRow, [string]>("select * from chat_market where session_id = ? order by last_seen desc, rowid desc")
+      .all(sessionID)
+      .map((row) => ({
+        sessionID: row.session_id,
+        eventId: row.event_id,
+        via: row.via as ChatMarket["via"],
+        priceAt: row.price_at ?? undefined,
+        firstSeen: new Date(row.first_seen),
+        lastSeen: new Date(row.last_seen),
+      }))
+  }
+
+  // ----- resolving cases -----
+
+  cases(eventId: string): ResolvingCases | undefined {
+    const row = this.db
+      .query<{ event_id: string; fingerprint: string; cases: string; clause: string | null; created_at: number }, [string]>(
+        "select * from resolving_case where event_id = ?",
+      )
+      .get(eventId)
+    return row
+      ? { eventId: row.event_id, fingerprint: row.fingerprint, cases: JSON.parse(row.cases) as Case[], clause: row.clause ?? undefined, createdAt: new Date(row.created_at) }
+      : undefined
+  }
+
+  /** Stores the cases for a market's current rules, replacing those for older rules. */
+  saveCases(eventId: string, input: { fingerprint: string; cases: Case[]; clause?: string }) {
+    this.db
+      .query("insert or replace into resolving_case (event_id, fingerprint, cases, clause, created_at) values (?, ?, ?, ?, ?)")
+      .run(eventId, input.fingerprint, JSON.stringify(input.cases), input.clause ?? null, this.now().getTime())
   }
 
   // ----- activity -----
@@ -302,6 +437,10 @@ export class Research {
     }
   }
 
+  private rowById(id: number) {
+    return this.db.query<BranchRow, [number]>("select * from branch where id = ?").get(id) ?? undefined
+  }
+
   private branchById(id: number, sessionID: string) {
     const row = this.db.query<BranchRow, [number, string]>("select * from branch where id = ? and session_id = ?").get(id, sessionID)
     return row ? this.toBranch(row) : undefined
@@ -317,8 +456,13 @@ export class Research {
       target: row.target ?? undefined,
       state: row.state as BranchState,
       reason: row.reason ?? undefined,
-      stale: row.state !== "open" && row.price_at !== null && now !== undefined && Math.abs(now - row.price_at) >= STALE_MOVE,
+      stale: (row.state === "explored" || row.state === "ruled_out") && row.price_at !== null && now !== undefined && Math.abs(now - row.price_at) >= STALE_MOVE,
       priceAt: row.price_at ?? undefined,
+      agent: row.agent ?? undefined,
+      subagentSessionID: row.subagent_session_id ?? undefined,
+      stance: (row.stance ?? undefined) as Stance | undefined,
+      ifTarget: row.if_target ?? undefined,
+      ifProbability: row.if_probability ?? undefined,
       updatedAt: new Date(row.updated_at),
     }
   }
@@ -374,7 +518,21 @@ interface BranchRow {
   state: string
   reason: string | null
   price_at: number | null
+  agent: string | null
+  stance: string | null
+  subagent_session_id: string | null
+  if_target: string | null
+  if_probability: number | null
   updated_at: number
+}
+
+interface ChatMarketRow {
+  session_id: string
+  event_id: string
+  via: string
+  price_at: number | null
+  first_seen: number
+  last_seen: number
 }
 
 const toNode = (row: NodeRow): MapNode => ({ id: row.id, kind: row.kind as MapNode["kind"], title: row.title })

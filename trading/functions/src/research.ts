@@ -180,7 +180,7 @@ export const explored: Fn<ExploredData> = {
       branches: ordered.map((b) => ({ id: b.id, parentId: b.parentId, title: b.title, state: b.state, reason: b.reason, stale: b.stale, ticker: tickers.get(b.id), depth: depth(b) })),
       related: related.map((r) => ({ sessionID: r.sessionID, title: r.root.title, explored: r.explored, ruledOut: r.ruledOut, open: r.open, stale: r.stale, updatedAt: r.root.updatedAt.toISOString() })),
     }
-    const mark = { open: "○", explored: "✓", ruled_out: "✕" }
+    const mark = { open: "○", exploring: "◐", explored: "✓", ruled_out: "✕" }
     return {
       title: "Explored",
       notice: `${tree.length} possibilities`,

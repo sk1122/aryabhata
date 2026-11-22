@@ -120,7 +120,7 @@ export function MapWidget(props: Props<MapData>) {
   )
 }
 
-const MARK = { open: "○", explored: "✓", ruled_out: "✕" } as const
+const MARK = { open: "○", exploring: "◐", explored: "✓", ruled_out: "✕" } as const
 
 /** This chat's exploration as a tree: what was explored, what is open, what was ruled out and why. */
 export function ExploredWidget(props: Props<ExploredData>) {
