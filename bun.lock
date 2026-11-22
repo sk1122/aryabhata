@@ -1098,6 +1098,7 @@
         "@aryabhata/venue-sdk": "workspace:*",
       },
       "devDependencies": {
+        "@aryabhata/venue-polymarket": "workspace:*",
         "@tsconfig/bun": "1.0.9",
         "@types/bun": "1.4.3",
         "typescript": "6.0.2",

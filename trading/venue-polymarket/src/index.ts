@@ -1,14 +1,361 @@
+import {
+  type Account,
+  type Book,
+  type BookLevel,
+  type Candle,
+  type Capabilities,
+  type Fetch,
+  type Fill,
+  type Instrument,
+  type Interval,
+  NotFoundError,
+  type Position,
+  type Quote,
+  type Range,
+  type Resolution,
+  type SearchOptions,
+  type Venue,
+  type VenueEvent,
+} from "@aryabhata/venue-sdk"
+
 /**
- * Polymarket adapter.
- *   Gamma:    /events, /markets            search, metadata, resolution rules
- *   CLOB:     /price, /midpoint, /book, /prices-history
- *   Data API: /positions, /value, /trades, /activity  (by wallet address, no key)
+ * Polymarket adapter, read-only.
+ *   Gamma     search, market metadata, resolution rules and outcomes
+ *   CLOB      order books (which also give quotes) and price history
+ *   Data API  v2 positions and trades by wallet address, no key needed
  *
- * Each outcome token maps to an Instrument; each market maps to an Event whose
- * price is the market's probability. Step 2 of the build order fills this in.
+ * Mapping: each market is an Event (id = its condition id) whose price is the
+ * market's probability; each outcome token is an Instrument (id = token id).
  */
 export const POLYMARKET = {
   gamma: "https://gamma-api.polymarket.com",
   clob: "https://clob.polymarket.com",
-  data: "https://data-api.polymarket.com",
+  data: "https://data-api.polymarket.com/v2",
 } as const
+
+const VENUE = "polymarket"
+const instrumentId = (tokenId: string) => `${VENUE}:${tokenId}`
+const eventId = (conditionId: string) => `${VENUE}:${conditionId}`
+const native = (id: string) => (id.startsWith(`${VENUE}:`) ? id.slice(VENUE.length + 1) : id)
+
+/** Minutes per point for each interval, as the CLOB's `fidelity` parameter. */
+const FIDELITY: Record<Interval, number> = { "1m": 1, "5m": 5, "1h": 60, "6h": 360, "1d": 1440 }
+const PAGE = 500
+
+export class PolymarketVenue implements Venue {
+  readonly id = VENUE
+  readonly name = "Polymarket"
+  readonly capabilities: Capabilities = {
+    search: true,
+    events: true,
+    book: true,
+    history: true,
+    positions: true,
+    fills: true,
+    resolution: true,
+    stream: false,
+    trade: false,
+  }
+
+  constructor(private readonly fetch: Fetch = globalThis.fetch) {}
+
+  async search(query: string, opts?: SearchOptions) {
+    const url = new URL(`${POLYMARKET.gamma}/public-search`)
+    url.searchParams.set("q", query)
+    url.searchParams.set("limit_per_type", String(opts?.limit ?? 10))
+    const found = await this.get<{ events?: GammaEvent[] }>(url)
+    return (found.events ?? [])
+      .flatMap((event) => (event.markets ?? []).flatMap((market) => instruments(market, event)))
+      .filter((i) => !opts?.activeOnly || i.active)
+      .slice(0, opts?.limit ?? 20)
+  }
+
+  async instrument(id: string) {
+    const market = await this.marketBy("clob_token_ids", native(id))
+    const found = instruments(market, market.events?.[0]).find((i) => i.id === id)
+    if (!found) throw new NotFoundError(VENUE, id)
+    return found
+  }
+
+  async event(id: string): Promise<VenueEvent> {
+    const market = await this.marketBy("condition_ids", native(id))
+    return toEvent(market, market.events?.[0])
+  }
+
+  async quotes(ids: string[]) {
+    const books = await this.books(ids)
+    return books.map(
+      (book): Quote => ({
+        instrumentId: book.instrumentId,
+        bid: book.bids[0]?.price,
+        ask: book.asks[0]?.price,
+        mid: book.bids[0] && book.asks[0] ? round((book.bids[0].price + book.asks[0].price) / 2) : undefined,
+        last: book.last,
+        asOf: book.asOf,
+        source: "polymarket:clob/books",
+      }),
+    )
+  }
+
+  async book(id: string, depth?: number): Promise<Book> {
+    const [book] = await this.books([id])
+    if (!book) throw new NotFoundError(VENUE, id)
+    return {
+      instrumentId: book.instrumentId,
+      bids: depth ? book.bids.slice(0, depth) : book.bids,
+      asks: depth ? book.asks.slice(0, depth) : book.asks,
+      asOf: book.asOf,
+      source: "polymarket:clob/book",
+    }
+  }
+
+  async history(id: string, range: Range, interval: Interval): Promise<Candle[]> {
+    const url = new URL(`${POLYMARKET.clob}/prices-history`)
+    url.searchParams.set("market", native(id))
+    url.searchParams.set("startTs", String(Math.floor(range.from.getTime() / 1000)))
+    url.searchParams.set("endTs", String(Math.floor(range.to.getTime() / 1000)))
+    url.searchParams.set("fidelity", String(FIDELITY[interval]))
+    const body = await this.get<{ history: { t: number; p: number }[] }>(url)
+    // The CLOB returns one price per point, not OHLC, so each candle is flat.
+    return body.history.map((point) => ({
+      time: new Date(point.t * 1000),
+      open: point.p,
+      high: point.p,
+      low: point.p,
+      close: point.p,
+    }))
+  }
+
+  async positions(account: Account): Promise<Position[]> {
+    const rows = await this.pages<DataPosition>("positions", { user: account.ref })
+    const asOf = new Date()
+    return rows.map((row) => ({
+      account,
+      instrumentId: instrumentId(row.token_id),
+      size: row.current_size,
+      avgEntry: row.avg_price,
+      mark: row.current_price,
+      valueUsd: row.current_value,
+      unrealizedPnlUsd: row.unrealized_pnl,
+      asOf,
+      source: "polymarket:data/positions",
+    }))
+  }
+
+  async fills(account: Account, since?: Date): Promise<Fill[]> {
+    const rows = await this.pages<DataTrade>("trades", {
+      user: account.ref,
+      taker_only: "false",
+      start: String(since ? Math.floor(since.getTime() / 1000) : 1),
+    })
+    const asOf = new Date()
+    return rows.map((row) => ({
+      account,
+      instrumentId: instrumentId(row.token_id),
+      side: row.side === "SELL" ? "sell" : "buy",
+      size: row.size,
+      price: row.price,
+      time: new Date(row.timestamp * 1000),
+      venueFillId: `${row.transaction_hash}:${row.token_id}:${row.side}:${row.size}`,
+      asOf,
+      source: "polymarket:data/trades",
+    }))
+  }
+
+  async resolution(id: string): Promise<Resolution | null> {
+    const market = await this.marketBy("clob_token_ids", native(id))
+    if (!market.closed || market.umaResolutionStatus !== "resolved") return null
+    const outcomes = parseList(market.outcomes)
+    const prices = parseList(market.outcomePrices).map(Number)
+    const winner = prices.findIndex((p) => p === 1)
+    if (winner < 0) return null
+    const tokenIndex = parseList(market.clobTokenIds).indexOf(native(id))
+    return {
+      instrumentId: id,
+      outcome: outcomes[winner]!,
+      payout: prices[tokenIndex] ?? 0,
+      resolvedAt: new Date(market.closedTime ?? market.updatedAt ?? Date.now()),
+      asOf: new Date(),
+      source: "polymarket:gamma/markets",
+    }
+  }
+
+  private async books(ids: string[]) {
+    const response = await this.fetch(`${POLYMARKET.clob}/books`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(ids.map((id) => ({ token_id: native(id) }))),
+    })
+    if (!response.ok) throw new Error(`polymarket clob/books ${response.status}: ${await response.text()}`)
+    const books = (await response.json()) as ClobBook[]
+    return books.map((book) => ({
+      instrumentId: instrumentId(book.asset_id),
+      // The CLOB lists both sides worst-first; the common type wants best-first.
+      bids: levels(book.bids).sort((a, b) => b.price - a.price),
+      asks: levels(book.asks).sort((a, b) => a.price - b.price),
+      last: book.last_trade_price ? Number(book.last_trade_price) : undefined,
+      asOf: new Date(Number(book.timestamp)),
+    }))
+  }
+
+  /** Gamma's /markets leaves out closed markets unless asked, so look in open markets, then closed. */
+  private async marketBy(param: "clob_token_ids" | "condition_ids", value: string) {
+    for (const closed of [undefined, "true"]) {
+      const url = new URL(`${POLYMARKET.gamma}/markets`)
+      url.searchParams.set(param, value)
+      if (closed) url.searchParams.set("closed", closed)
+      const [market] = await this.get<GammaMarket[]>(url)
+      if (market) return market
+    }
+    throw new NotFoundError(VENUE, value)
+  }
+
+  /** Follows Data API v2 cursors until the last page. */
+  private async pages<T>(path: string, params: Record<string, string>) {
+    const rows: T[] = []
+    let cursor: string | null = null
+    do {
+      const url = new URL(`${POLYMARKET.data}/${path}`)
+      Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value))
+      if (cursor) url.searchParams.set("cursor", cursor)
+      else url.searchParams.set("limit", String(PAGE))
+      const page: { data: T[] | null; pagination?: { next_cursor: string | null } } = await this.get(url)
+      rows.push(...(page.data ?? []))
+      cursor = page.pagination?.next_cursor ?? null
+    } while (cursor)
+    return rows
+  }
+
+  private async get<T>(url: URL): Promise<T> {
+    const response = await this.fetch(url)
+    if (!response.ok) throw new Error(`polymarket ${url.pathname} ${response.status}: ${await response.text()}`)
+    return (await response.json()) as T
+  }
+}
+
+function instruments(market: GammaMarket, event?: GammaEvent): Instrument[] {
+  const outcomes = parseList(market.outcomes)
+  const tokens = parseList(market.clobTokenIds)
+  return tokens.map((token, index) => ({
+    id: instrumentId(token),
+    venue: VENUE,
+    type: "outcome" as const,
+    symbol: token,
+    name: `${market.question} — ${outcomes[index] ?? `Outcome ${index + 1}`}`,
+    quoteCurrency: "USD",
+    eventId: eventId(market.conditionId),
+    outcome: outcomes[index],
+    terms: terms(market, event),
+    active: market.active === true && market.closed !== true,
+  }))
+}
+
+function toEvent(market: GammaMarket, event?: GammaEvent): VenueEvent {
+  return {
+    id: eventId(market.conditionId),
+    venue: VENUE,
+    title: market.question,
+    resolutionRule: market.description ?? "",
+    resolveBy: market.endDate ? new Date(market.endDate) : undefined,
+    category: categoryOf(event),
+    instrumentIds: parseList(market.clobTokenIds).map(instrumentId),
+  }
+}
+
+function terms(market: GammaMarket, event?: GammaEvent) {
+  return {
+    marketId: market.id,
+    conditionId: market.conditionId,
+    slug: market.slug,
+    question: market.question,
+    groupItemTitle: market.groupItemTitle,
+    eventTitle: event?.title,
+    eventSlug: event?.slug,
+    category: categoryOf(event),
+    endDate: market.endDate,
+    resolutionSource: market.resolutionSource,
+    description: market.description,
+    negRisk: market.negRisk,
+    tickSize: market.orderPriceMinTickSize,
+    minOrderSize: market.orderMinSize,
+    feesEnabled: market.feesEnabled,
+    feeSchedule: market.feeSchedule,
+  }
+}
+
+/** The first tag that names a topic rather than a promotion. */
+function categoryOf(event?: GammaEvent) {
+  return event?.category ?? event?.tags?.find((tag) => !/rewards|deprec/i.test(tag.label))?.label
+}
+
+/** Gamma encodes outcome lists as JSON strings. */
+function parseList(value: string | string[] | undefined): string[] {
+  if (!value) return []
+  return Array.isArray(value) ? value : (JSON.parse(value) as string[])
+}
+
+function levels(raw: { price: string; size: string }[]): BookLevel[] {
+  return raw.map((level) => ({ price: Number(level.price), size: Number(level.size) }))
+}
+
+const round = (n: number) => Math.round(n * 1e6) / 1e6
+
+interface GammaMarket {
+  id: string
+  question: string
+  conditionId: string
+  slug: string
+  description?: string
+  endDate?: string
+  outcomes?: string
+  outcomePrices?: string
+  clobTokenIds?: string
+  active?: boolean
+  closed?: boolean
+  closedTime?: string
+  updatedAt?: string
+  umaResolutionStatus?: string
+  resolutionSource?: string
+  groupItemTitle?: string
+  negRisk?: boolean
+  orderPriceMinTickSize?: number
+  orderMinSize?: number
+  feesEnabled?: boolean
+  feeSchedule?: unknown
+  events?: GammaEvent[]
+}
+
+interface GammaEvent {
+  id: string
+  title: string
+  slug: string
+  category?: string
+  tags?: { label: string }[]
+  markets?: GammaMarket[]
+}
+
+interface ClobBook {
+  asset_id: string
+  bids: { price: string; size: string }[]
+  asks: { price: string; size: string }[]
+  last_trade_price?: string
+  timestamp: string
+}
+
+interface DataPosition {
+  token_id: string
+  current_size: number
+  avg_price: number
+  current_price: number
+  current_value: number
+  unrealized_pnl: number
+}
+
+interface DataTrade {
+  token_id: string
+  side: "BUY" | "SELL"
+  size: number
+  price: number
+  timestamp: number
+  transaction_hash: string
+}

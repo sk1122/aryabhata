@@ -1,3 +1,5 @@
 export * from "./types"
 export * from "./venue"
 export { DummyVenue } from "./dummy"
+export { RemoteVenue, serveVenue } from "./rpc"
+export { recordedFetch, type Fetch } from "./recorded"
