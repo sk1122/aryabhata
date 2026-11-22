@@ -1,4 +1,4 @@
-import { price, signedUsd, usd, type ExploredData, type PortfolioData } from "@aryabhata/functions"
+import { price, signedUsd, usd, type ExploredData, type PaperData, type PortfolioData } from "@aryabhata/functions"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import { For, onCleanup, onMount, Show } from "solid-js"
 import { Clickable, clip } from "./widgets"
@@ -13,6 +13,8 @@ export function Rail(props: {
   focus?: { ticker: string; price?: number }
   /** This chat's exploration; the rail shows one line, and only when there is one. */
   explored?: ExploredData
+  /** The paper book; shown once the trader has traded on paper. */
+  paper?: PaperData
   width: number
   theme: ResolvedTheme
   run: (name: string, input?: string) => void
@@ -61,6 +63,29 @@ export function Rail(props: {
         <Show when={settled().length > 0}>
           <text fg={props.theme.text.faint}>{`+ ${settled().length} settled`}</text>
         </Show>
+      </Show>
+      <Show when={props.paper && (props.paper.positions.length > 0 || props.paper.orders.length > 0)}>
+        <box height={1} />
+        {rule()}
+        <Clickable theme={props.theme} onClick={() => props.run("paper")}>
+          <box flexDirection="column">
+            <text fg={props.theme.text.muted}>Paper</text>
+            <text wrapMode="none">
+              <span style={{ fg: props.theme.text.base }}>
+                <b>{usd(props.paper!.equity)}</b>
+              </span>
+              <span style={{ fg: pnlColor(props.paper!.pnl) }}>{`  ${signedUsd(props.paper!.pnl)}`}</span>
+            </text>
+            <For each={props.paper!.positions.filter((p) => !p.settled).slice(0, 4)}>
+              {(p) => (
+                <text wrapMode="none">
+                  <span style={{ fg: props.theme.text.muted }}>{`${clip(p.ticker, inner() - signedUsd(p.pnl).length - 1)} `}</span>
+                  <span style={{ fg: pnlColor(p.pnl) }}>{signedUsd(p.pnl)}</span>
+                </text>
+              )}
+            </For>
+          </box>
+        </Clickable>
       </Show>
       <box height={1} />
       {rule()}

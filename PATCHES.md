@@ -68,6 +68,14 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/src/component/prompt/autocomplete.tsx` | A command typed out in full runs on the first Enter; `suggested` commands rank higher while filtering | No double Enter; `/s` finds `/search` first |
 | `packages/core/src/tool/plugin/websearch.ts` | First web search uses the available providers without the consent form (form code removed) | The researcher must not stop on a setup question |
 
+## Paper trading (step 6)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/tui/src/util/permission.ts`, `routes/session/permission.tsx` | An `order` permission renders as an order card with **Place** / **Cancel**; thesis and order card text wraps | Every paper order the desk proposes asks the trader |
+| `packages/tui/src/routes/session/index.tsx` | `thesis_save` and `paper_order` calls read as what they ask ("Save thesis …", "Paper buy $300 …"), not raw arguments | The chat shows intent, not JSON |
+| `packages/tui/src/component/prompt/autocomplete.tsx` | The one-Enter rule compares the text typed before the token is removed | The step 5 version never fired |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |
@@ -84,6 +92,7 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/test/fixture/app.ts`, `packages/tui/test/session-wheel-focus.test.tsx` | Config disables `aryabhata.trading` | Engine UI tests run without the trading plugin's rail and RPC; `trading/tui` tests cover it |
 | `packages/tui/test/{app-lifecycle,cli/tui/dialog-mcp,cli/tui/dialog-select,cli/tui/theme-mode,component/dialog-update,context/theme}.test.tsx` | Expect the Aryabhata name and default theme | Branding |
 | `packages/cli/test/{updater-install,pair-remote-consent,mini,acp/session,acp/error}.test.ts` | Expect the Aryabhata name | Branding |
+| `packages/tui/test/prompt-slash-enter.test.tsx` | New: `/cd` typed out runs on one Enter | Guards the one-Enter rule |
 | `packages/core/test/tool-websearch.test.ts` | Consent-form tests replaced by "searches without asking"; the choose and disable form tests removed | The form is gone |
 
 Our own tests: `packages/core/test/aryabhata-agents.test.ts`, `packages/core/test/aryabhata-fork.test.ts`,

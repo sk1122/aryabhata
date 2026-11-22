@@ -2,6 +2,7 @@ import type { Interval, Quote } from "@aryabhata/venue-sdk"
 import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
 import { downsample, fill } from "./math"
+import { buy, paper, risk, sell } from "./paper"
 import { cardText, event, explored, groupCard, map, questionOf, type GroupCard } from "./research"
 import { claim, custom, evidence, forecast, record, thesis, view } from "./views"
 
@@ -439,6 +440,10 @@ export function defaultRegistry() {
     .register(evidence)
     .register(custom)
     .register(record)
+    .register(buy)
+    .register(sell)
+    .register(paper)
+    .register(risk)
     .register(portfolio)
     .register(account)
     .register(alias)

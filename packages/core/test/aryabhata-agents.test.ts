@@ -183,7 +183,10 @@ describe("aryabhata market tools and commands", () => {
         "market_note",
         "market_search",
         "my_view",
+        "paper_book",
+        "paper_order",
         "portfolio",
+        "risk_read",
         "thesis_get",
         "thesis_save",
         "track_record",
@@ -194,6 +197,9 @@ describe("aryabhata market tools and commands", () => {
       expect(effect(researcher, "market_search")).toBe("allow")
       expect(effect(researcher, "evidence_add")).toBe("allow")
       expect(effect(desk, "thesis")).toBe("ask")
+      expect(effect(desk, "order")).toBe("ask")
+      expect(effect(researcher, "paper_order")).toBe("deny")
+      expect(effect(analyst, "paper_order")).toBe("deny")
       expect(effect(researcher, "thesis_save")).toBe("deny")
       expect(effect(researcher, "map_link")).toBe("deny")
       expect(effect(researcher, "portfolio")).toBe("deny")
@@ -221,6 +227,10 @@ describe("aryabhata market tools and commands", () => {
         "evidence",
         "custom",
         "record",
+        "buy",
+        "sell",
+        "paper",
+        "risk",
         "portfolio",
         "account",
         "alias",

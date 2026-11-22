@@ -145,6 +145,12 @@ export function permissionPresentation(
     }
   }
 
+  // Aryabhata: every paper order asks the trader with its live fill, fees, worst case and limits.
+  if (action === "order") {
+    const lines = Array.isArray(metadata.lines) ? metadata.lines.filter((line): line is string => typeof line === "string") : []
+    return { icon: "◆", title: `${text(metadata.title) || `Order ${resources[0] ?? ""}`} (paper)`, lines }
+  }
+
   if (action === "doom_loop") {
     return {
       icon: "⟳",

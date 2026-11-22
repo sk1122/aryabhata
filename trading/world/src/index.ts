@@ -17,3 +17,4 @@ export {
   type ThesisStatus,
   type UserEvent,
 } from "./views"
+export { Paper, DEFAULT_CASH, DEFAULT_LIMITS, takerFee, walk, type Breach, type OrderPreview, type PaperBook, type PaperPosition, type Rule, type Side } from "./paper"

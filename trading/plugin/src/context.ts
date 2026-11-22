@@ -8,6 +8,7 @@ import type { World } from "@aryabhata/world"
  * agent can quote it. Sections are left out when empty.
  */
 export function contextBlock(world: World, sessionID: string, latest: string, now = new Date()) {
+  const paper = world.paper.orders().length ? world.paper.held() : []
   const focusId = world.focus(sessionID)
   const focus = focusId ? world.storedTicker(focusId) : undefined
   const quote = focusId ? world.storedQuote(focusId) : undefined
@@ -34,11 +35,15 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
         .slice(0, 6)
         .map((p) => `${world.storedTicker(p.instrumentId)?.ticker ?? p.instrumentId} ${p.size.toFixed(0)} @ ${price(p.avgEntry)} now ${price(p.mark)}`)
         .join("; ")}${positions.length > 6 ? `; ${positions.length - 6} more` : ""}.`,
+    paper.length &&
+      `Paper positions: ${paper
+        .map((p) => `${world.storedTicker(p.instrumentId)?.ticker ?? p.instrumentId} ${p.shares.toFixed(0)} @ ${price(p.avgCost)}${p.thesisIds.length ? ` for "${p.thesisIds.map((id) => world.views.thesis(id)?.title ?? id).join(", ")}"` : ""}`)
+        .join("; ")}. If a thesis's "wrong if" has happened, say so and offer to close its positions.`,
     theses.length &&
       `Theses: ${theses
         .map((t) => {
           const last = t.markets.flatMap((m) => world.views.forecasts(m).slice(-1))[0]
-          return `"${t.title}"${last ? ` (their forecast ${(last.probability * 100).toFixed(0)}%)` : ""}`
+          return `"${t.title}"${last ? ` (their forecast ${(last.probability * 100).toFixed(0)}%)` : ""}${t.kill ? `, wrong if: ${t.kill}` : ""}`
         })
         .join("; ")}.`,
     around &&

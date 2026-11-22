@@ -55,3 +55,17 @@ test("a thesis request shows the view, its markets, claims and what it rests on"
     ],
   })
 })
+
+test("a paper order request shows its fill, fees and limits", () => {
+  expect(
+    permissionPresentation({
+      action: "order",
+      resources: ["FED-INCR-DEC26.Y"],
+      metadata: { title: "Buy FED-INCR-DEC26.Y", lines: ["Paper order: buy 200 at 90.0¢ average.", "Over your limit: 26% of your book on one event."] },
+    }),
+  ).toEqual({
+    icon: "◆",
+    title: "Buy FED-INCR-DEC26.Y (paper)",
+    lines: ["Paper order: buy 200 at 90.0¢ average.", "Over your limit: 26% of your book on one event."],
+  })
+})

@@ -1,6 +1,6 @@
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, type Result, runCommand } from "@aryabhata/functions"
+import { defaultRegistry, FnError, orderLines, orderOutput, type Result, runCommand } from "@aryabhata/functions"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
@@ -60,6 +60,14 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           Effect.succeed(
             registry.all().map((fn) => ({ name: fn.name, title: fn.title, usage: fn.usage, description: fn.description })),
           ),
+        state: (input) =>
+          Effect.sync(() => {
+            const id = world.focus(input.sessionID)
+            const listed = id ? world.storedTicker(id) : undefined
+            const quote = id ? world.storedQuote(id) : undefined
+            const mid = quote?.mid ?? quote?.last
+            return listed ? { focus: mid === undefined ? { ticker: listed.ticker } : { ticker: listed.ticker, price: mid } } : {}
+          }),
         focus: (input) =>
           Effect.sync(() => {
             world.setFocus(input.sessionID, input.instrumentId)
@@ -143,6 +151,8 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
       add("evidence_list", "evidence", Schema.Struct({ scope: Schema.String.annotate({ description: "Thesis id or claim id" }) }), (i) => i.scope)
       add("track_record", "record", Schema.Struct({}), () => "")
       add("map_read", "map", Schema.Struct({ subject: Subject }), (i) => i.subject)
+      add("paper_book", "paper", Schema.Struct({}), () => "")
+      add("risk_read", "risk", Schema.Struct({}), () => "")
       add("explore_read", "explored", Schema.Struct({}), () => "")
 
       // Bookkeeping tools. The agents keep notes, evidence, the map and explorations themselves; the
@@ -245,6 +255,40 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           return `#${branch.id} ${branch.state.replace("_", " ")}.`
         },
       )
+
+      editor.add({
+        name: "paper_order",
+        description:
+          "Propose a paper trade when the trader asks for one. The trader sees an order card with the live fill price, fees, worst case and any limit it breaks, and chooses Place or Cancel. Never call it unless the trader asked to trade.",
+        input: Schema.Struct({
+          ticker: Ticker,
+          side: Schema.Literals(["buy", "sell"]),
+          shares: Schema.optional(Schema.Number),
+          usd: Schema.optional(Schema.Number.annotate({ description: "Dollars to spend, instead of shares" })),
+          thesis: Schema.optional(Schema.String.annotate({ description: "Thesis id this trade expresses" })),
+        }),
+        execute: (input, context) =>
+          Effect.gen(function* () {
+            const instrumentId = world.views.target(input.ticker)
+            if (!instrumentId || instrumentId.startsWith("user:")) return yield* fail(new Error(`unknown market ${input.ticker}`))
+            const order = { instrumentId, side: input.side, shares: input.shares, usd: input.usd, thesisId: input.thesis ? world.views.thesis(input.thesis)?.id : undefined }
+            const preview = yield* Effect.tryPromise({ try: () => world.paper.preview(order), catch: fail })
+            yield* ctx.permission.assert({
+              sessionID: context.sessionID,
+              agent: context.agent,
+              action: "order",
+              resources: [preview.ticker],
+              metadata: { title: `${preview.side === "buy" ? "Buy" : "Sell"} ${preview.ticker}`, lines: orderLines(orderOutput(world, preview, false).data) },
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+            })
+            // The trader saw any breach on the card and chose Place: that is the override.
+            const placed = yield* Effect.tryPromise({
+              try: () => world.paper.place({ ...order, override: true, by: String(context.agent) }),
+              catch: fail,
+            })
+            return { content: orderOutput(world, placed, true).text }
+          }),
+      })
 
       editor.add({
         name: "thesis_save",

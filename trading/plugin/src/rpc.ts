@@ -30,6 +30,13 @@ export const Definition = Rpc.define({
       input: Schema.toStandardSchemaV1(Schema.Struct({})),
       output: Schema.toStandardSchemaV1(Schema.Array(Command)),
     },
+    /** What the rail shows for a chat that can change without the trader acting: the market in focus. */
+    state: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String })),
+      output: Schema.toStandardSchemaV1(
+        Schema.Struct({ focus: Schema.optional(Schema.Struct({ ticker: Schema.String, price: Schema.optional(Schema.Number) })) }),
+      ),
+    },
     focus: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String, instrumentId: Schema.String })),
       output: Schema.toStandardSchemaV1(Schema.Struct({})),

@@ -164,6 +164,49 @@ const explored: Result = {
   },
 }
 
+const order: Result = {
+  fn: "buy",
+  title: "Paper order",
+  notice: "",
+  text: "",
+  data: {
+    ticker: "FED-INCR-DEC26.Y", name: "Fed hike? — Yes", side: "buy", shares: 200, avgPrice: 0.9, notional: 180, fee: 0.9, cash: 180.9,
+    mid: 0.895, slippage: 0.005, maxLoss: 180.9, cashAfter: 9_819.1, thesis: "Fed hikes in December",
+    breaches: [{ rule: "event", message: "28% of your book on one event (limit 25%)" }], bookAsOf: asOf, placed: true,
+  },
+}
+
+const paperBook: Result = {
+  fn: "paper",
+  title: "Paper book",
+  notice: "",
+  text: "",
+  data: {
+    startCash: 10_000, cash: 9_819.1, equity: 9_998, pnl: -2,
+    positions: [
+      { ticker: "FED-INCR-DEC26.Y", name: "Fed hike? — Yes", shares: 200, avgCost: 0.9045, mark: 0.895, value: 179, pnl: -1.9, settled: false, theses: ["Fed hikes in December"] },
+    ],
+    byThesis: [{ title: "Fed hikes in December", pnl: -1.9 }],
+    orders: [{ ticker: "FED-INCR-DEC26.Y", side: "buy", shares: 200, price: 0.9, at: asOf, by: "desk" }],
+    asOf,
+  },
+}
+
+const riskView: Result = {
+  fn: "risk",
+  title: "Risk",
+  notice: "",
+  text: "",
+  data: {
+    equity: 9_998,
+    limits: { event: 0.25, cluster: 0.5, day_loss: 0.05, above_forecast: 1 },
+    events: [{ title: "Fed Decision in December?", value: 2_800, share: 0.28, tickers: ["FED-INCR-DEC26.Y"] }],
+    clusters: [{ title: "2 linked markets", value: 3_400, share: 0.34, tickers: ["FED-INCR-DEC26.Y", "WTI-100-NOV26.Y"] }],
+    worst: { title: "2 linked markets", value: 3_400, share: 0.34 },
+    asOf,
+  },
+}
+
 const settled: Result = {
   ...portfolio,
   data: {
@@ -238,8 +281,33 @@ describe.each([80, 160])("widgets at %i columns", (width) => {
     expect(frame).toContain("· moved")
   })
 
+  test("order: fill, cost with fee, worst case, thesis and any broken limit", async () => {
+    const frame = await draw(order, width)
+    expect(frame).toContain("Placed: buy 200 FED-INCR-DEC26.Y")
+    expect(frame).toContain("$180.90")
+    expect(frame).toContain("−$180.90")
+    expect(frame).toContain("Over your limit: 28% of your book on one event (limit 25%)")
+  })
+
+  test("paper book: equity and P&L, positions with marks, P&L by thesis, who placed orders", async () => {
+    const frame = await draw(paperBook, width)
+    expect(frame).toContain("$9998.00".replace("9998", "9,998"))
+    expect(frame).toContain("FED-INCR-DEC26.Y")
+    expect(frame).toContain("By thesis")
+    expect(frame).toContain("via desk")
+  })
+
+  test("risk: exposure bars against the limits and the worst case", async () => {
+    const frame = await draw(riskView, width)
+    expect(frame).toContain("Limits: 25% per event")
+    expect(frame).toContain(width > 100 ? "Fed Decision in December?" : "Fed Decision in Dec")
+    expect(frame).toContain("28% $2,800.00")
+    expect(frame).toContain("Linked on your map")
+    expect(frame).toContain("Worst case if one group all goes wrong: −$3,400.00")
+  })
+
   test("no line is wider than the panel", async () => {
-    for (const result of [chart, book, settled, search, eventCard, map, explored]) {
+    for (const result of [chart, book, settled, search, eventCard, map, explored, order, paperBook, riskView]) {
       const frame = await draw(result, width)
       expect(frame.split("\n").every((line) => line.trimEnd().length <= width)).toBe(true)
     }

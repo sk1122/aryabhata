@@ -26,10 +26,14 @@ import {
   type EventCardData,
   type ExploredData,
   type MapData,
+  type OrderData,
+  type PaperData,
+  type RiskData,
 } from "@aryabhata/functions"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import type { RGBA } from "@opentui/core"
 import { createSignal, For, Match, Show, Switch } from "solid-js"
+import { OrderWidget, PaperWidget, RiskWidget } from "./paper"
 import { EventCardWidget, ExploredWidget, GroupListWidget, MapWidget } from "./research"
 import {
   EventWidget,
@@ -63,6 +67,15 @@ export function Widget(props: { result: Result; width: number; height: number; t
       </Match>
       <Match when={props.result.fn === "event"}>
         <EventCardWidget data={props.result.data as EventCardData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "buy" || props.result.fn === "sell"}>
+        <OrderWidget data={props.result.data as OrderData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "paper"}>
+        <PaperWidget data={props.result.data as PaperData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "risk"}>
+        <RiskWidget data={props.result.data as RiskData} {...common()} />
       </Match>
       <Match when={props.result.fn === "map"}>
         <MapWidget data={props.result.data as MapData} {...common()} />
@@ -173,6 +186,20 @@ export function MarketWidget(props: Props<MarketData>) {
           )}
         </For>
       </Show>
+      <box flexDirection="row" gap={2} paddingTop={1}>
+        <For each={[props.data, ...props.data.siblings.filter((s) => s.ticker !== props.data.ticker)].slice(0, 2)}>
+          {(side) => (
+            <Clickable theme={props.theme} onClick={() => props.act.run("buy", side.ticker)}>
+              <text fg={props.theme.text.base} bg={props.theme.background.raised.high} wrapMode="none">
+                {` Buy ${side.outcome ?? side.ticker} `}
+              </text>
+            </Clickable>
+          )}
+        </For>
+        <text fg={props.theme.text.faint} wrapMode="none">
+          on paper
+        </text>
+      </box>
       <box height={1} />
       <text fg={props.theme.text.base} wrapMode="none">
         {label("ends")}

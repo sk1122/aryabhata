@@ -2794,6 +2794,12 @@ function GenericTool(props: ToolProps) {
 }
 
 export function genericToolSummary(tool: string, input: Record<string, unknown>) {
+  // aryabhata: tools that ask the trader read as what they ask, not as their raw arguments.
+  if (tool === "thesis_save") return `Save thesis “${String(input.title ?? "")}”`
+  if (tool === "paper_order") {
+    const size = input.usd !== undefined ? `$${String(input.usd)}` : String(input.shares ?? "all")
+    return `Paper ${String(input.side ?? "order")} ${size} ${String(input.ticker ?? "")}`
+  }
   const args = primitiveInputSummary(input).replace(/\s+/g, " ")
   return `${tool}${args ? ` ${args}` : ""}`
 }

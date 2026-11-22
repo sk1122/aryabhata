@@ -19,6 +19,7 @@ import type {
   VenueEvent,
 } from "@aryabhata/venue-sdk"
 import { DDL, SCHEMA_VERSION } from "./schema"
+import { Paper } from "./paper"
 import { Research } from "./research"
 import { Views } from "./views"
 import { freeBase, outcomeCode, tickerBase } from "./ticker"
@@ -86,7 +87,11 @@ export class World {
         : path.join(path.dirname(options.path), "theses"))
     this.views = new Views(this, this.db, this.now, thesesDir)
     this.research = new Research(this, this.db, this.now)
+    this.paper = new Paper(this, this.db, this.now)
   }
+
+  /** Paper trading against live books, and the trader's risk limits. */
+  readonly paper: Paper
 
   /** Notes, the causal map, each chat's explorations and what the trader did in a chat. */
   readonly research: Research

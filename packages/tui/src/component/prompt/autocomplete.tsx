@@ -482,6 +482,9 @@ export function Autocomplete(props: {
       ),
   )
 
+  /** aryabhata: the prompt text at the moment an item was selected, before the token is removed. */
+  let typedBeforeSelect = ""
+
   function insertSlash(name: string) {
     const newText = `/${name} `
     const cursor = props.input().logicalCursor
@@ -498,13 +501,9 @@ export function Autocomplete(props: {
         display: `/${name}`,
         description: command.description ?? command.title,
         // aryabhata: a command typed out in full runs on the first Enter instead of only completing.
+        // Selecting removes the typed token first, so compare with what was typed before it.
         onSelect: slash.arguments
-          ? () => {
-              if (props.input().plainText.trim() !== `/${name}`) return insertSlash(name)
-              const cursor = props.input().logicalCursor
-              props.input().deleteRange(0, 0, cursor.row, cursor.col)
-              return command.run()
-            }
+          ? () => (typedBeforeSelect.trim() === `/${name}` ? command.run() : insertSlash(name))
           : command.run,
       }))
     })
@@ -654,6 +653,7 @@ export function Autocomplete(props: {
   function select() {
     const selected = options()[store.selected]
     if (!selected) return
+    typedBeforeSelect = props.input().plainText
     if (store.visible !== "directory") {
       hide(true)
       selected.onSelect?.()

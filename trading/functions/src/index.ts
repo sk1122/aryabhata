@@ -5,3 +5,4 @@ export { blockArea, brailleArea, brailleChart, downsample, fill, timeTicks } fro
 export { runCommand } from "./run"
 export * from "./views"
 export * from "./research"
+export * from "./paper"

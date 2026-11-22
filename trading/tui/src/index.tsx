@@ -3,6 +3,9 @@ import {
   price,
   type ExploredData,
   type MarketData,
+  orderLines,
+  type OrderData,
+  type PaperData,
   type PortfolioData,
   type Result,
   type SearchData,
@@ -21,6 +24,9 @@ const PANEL = "aryabhata.market"
 const MARKETS_CHAT = "Markets"
 const HISTORY = 30
 const BOOK_REFRESH_MS = 60_000
+const FOCUS_REFRESH_MS = 4_000
+
+const focusOf = (entry?: { ticker?: string; price?: number }) => (entry?.ticker ? { ticker: entry.ticker, price: entry.price } : undefined)
 
 /**
  * The views a market can be shown in, as panel tabs and keys. Event appears when the market is one of
@@ -62,9 +68,13 @@ export default Plugin.define({
       theses?: ThesisListData
       /** Each chat's exploration, for the rail's one line. */
       explored: Record<string, ExploredData>
+      /** The paper book, for the rail. */
+      paper?: PaperData
+      /** The market each chat is focused on, as the server has it (the desk can move it). */
+      focus: Record<string, { ticker: string; price?: number }>
     }>(
       "aryabhata.trading",
-      { initial: { sessions: {}, explored: {} } },
+      { initial: { sessions: {}, explored: {}, focus: {} } },
     )
     const history = (sessionID: string) => state.sessions[sessionID]
     const current = (sessionID: string) => {
@@ -93,7 +103,24 @@ export default Plugin.define({
             }),
           () => undefined,
         ),
+        call(() => rpc.run({ name: "paper" }, locationOf())).then(
+          (result) =>
+            setState((draft) => {
+              draft.paper = (result as Result).data as PaperData
+            }),
+          () => undefined,
+        ),
       ])
+
+    /** The chat's focus as the server has it: the desk opening a market moves it too. */
+    const refreshFocus = (sessionID: string) =>
+      rpc.state({ sessionID }, locationOf(sessionID)).then(
+        (state) =>
+          setState((draft) => {
+            if (state.focus) draft.focus[sessionID] = state.focus
+          }),
+        () => undefined,
+      )
 
     /** The chat's exploration, read quietly for the rail. */
     const refreshExplored = (sessionID: string) =>
@@ -110,7 +137,8 @@ export default Plugin.define({
      * context on the next message, not as lines in the chat. Typed commands keep the keyboard in the
      * prompt; picking from a list or clicking in the panel moves it to the panel, where Esc goes back.
      */
-    const run = async (name: string, input?: string, from: { sessionID?: string; panel?: boolean } = {}) => {
+    const run = async (name: string, input?: string, from: { sessionID?: string; panel?: boolean } = {}): Promise<Result | undefined> => {
+      if ((name === "buy" || name === "sell") && !input?.split(/\s+/).includes("place")) return order(name, input, from)
       // A bare /search asks what to look for.
       if (name === "search" && !input) {
         const query = await context.ui.dialog.prompt({ title: "Search markets", placeholder: "fed rate cut, bitcoin 120k…" })
@@ -123,11 +151,41 @@ export default Plugin.define({
       const sessionID = open ?? (await marketsChat())
       if (!open && result.focus) await call(() => rpc.focus({ sessionID, instrumentId: result.focus! }, locationOf(sessionID)))
       record(sessionID, result)
+      void refreshFocus(sessionID)
       context.ui.panel.open(PANEL)
       context.keymap.dispatch(from.panel ? "pane.focus.right" : "pane.focus.left")
       if (name === "search" && !from.panel) void pick(result.data as SearchData, sessionID)
-      if (["account", "portfolio", "thesis", "claim"].includes(name)) void refreshBook()
+      if (["account", "portfolio", "thesis", "claim", "buy", "sell", "paper"].includes(name)) void refreshBook()
       return result
+    }
+
+    /**
+     * A paper order: ask the size if missing, price it against the live book, show the fill, fees, worst
+     * case and any broken limit, and place it only when the trader chooses Place.
+     */
+    const order = async (side: "buy" | "sell", input: string | undefined, from: { sessionID?: string; panel?: boolean }) => {
+      const words = (input ?? "").trim().split(/\s+/).filter(Boolean)
+      const sized = words.some((w) => /^\$?\d/.test(w))
+      if (side === "buy" && !sized) {
+        const size = await context.ui.dialog.prompt({ title: "How much?", placeholder: "200 for shares, $500 for dollars" })
+        if (!size?.trim()) return undefined
+        words.push(size.trim())
+      }
+      const route = context.ui.router.current()
+      const sessionID = from.sessionID ?? (route.type === "session" ? route.sessionID : undefined)
+      const preview = (await call(() => rpc.run({ name: side, input: words.join(" "), sessionID, quiet: true }, locationOf(sessionID)))) as Result
+      const data = preview.data as OrderData
+      // Over a limit, Cancel is the highlighted choice: Enter keeps the trader inside their limits,
+      // and only picking "Place anyway" (never Esc) overrides them.
+      const breached = data.breaches.length > 0
+      const answer = await context.ui.dialog.confirm({
+        title: breached ? "Over your limits: place anyway?" : "Place this paper order?",
+        message: orderLines(data).join("\n"),
+        label: breached ? { confirm: "Cancel", cancel: "Place anyway" } : { confirm: "Place", cancel: "Cancel" },
+      })
+      const place = breached ? answer === false : answer === true
+      if (!place) return undefined
+      return run(side, [...words, "place", ...(data.breaches.length ? ["override"] : [])].join(" "), from)
     }
 
     const tryRun = (name: string, input?: string, from?: { sessionID?: string; panel?: boolean }) =>
@@ -277,21 +335,24 @@ export default Plugin.define({
           book={state.book}
           theses={state.theses?.theses}
           explored={state.explored[input.sessionID]}
+          paper={state.paper}
           onMount={() => {
             // Load the book only while a rail is on screen, and keep it fresh while it stays.
             void refreshBook()
             void refreshExplored(input.sessionID)
-            const timer = setInterval(() => {
+            void refreshFocus(input.sessionID)
+            const slow = setInterval(() => {
               void refreshBook()
               void refreshExplored(input.sessionID)
             }, BOOK_REFRESH_MS)
-            return () => clearInterval(timer)
+            // Focus is a local read; poll it often so the rail follows the desk.
+            const fast = setInterval(() => void refreshFocus(input.sessionID), FOCUS_REFRESH_MS)
+            return () => {
+              clearInterval(slow)
+              clearInterval(fast)
+            }
           }}
-          focus={
-            history(input.sessionID)?.ticker
-              ? { ticker: history(input.sessionID)!.ticker!, price: history(input.sessionID)!.price }
-              : undefined
-          }
+          focus={state.focus[input.sessionID] ?? focusOf(history(input.sessionID))}
           width={input.width}
           theme={context.theme}
           run={(name, args) => tryRun(name, args, { sessionID: input.sessionID })}

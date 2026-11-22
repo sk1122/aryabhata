@@ -83,6 +83,11 @@ export const AGENTS: readonly AgentDef[] = [
       // Saving a thesis always asks the trader: Save or Not now.
       allow("thesis_save"),
       { action: "thesis", resource: "*", effect: "ask" },
+      // Paper trading: reading the book is open; every order asks the trader: Place or Cancel.
+      allow("paper_book"),
+      allow("risk_read"),
+      allow("paper_order"),
+      { action: "order", resource: "*", effect: "ask" },
       ...toolOutput,
     ],
   },

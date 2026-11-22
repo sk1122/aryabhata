@@ -186,10 +186,12 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                         props.request.action === "shell" ||
                         props.request.action === "subagent" ||
                         props.request.action === "task" ||
-                        props.request.action === "thesis"
+                        props.request.action === "thesis" ||
+                        props.request.action === "order"
                           ? theme.text.base
                           : theme.text.muted
                       }
+                      wrapMode={props.request.action === "thesis" || props.request.action === "order" ? "word" : undefined}
                     >
                       {line}
                     </text>
@@ -202,7 +204,11 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             <box flexDirection="column" gap={0}>
               <box flexDirection="row" gap={1} flexShrink={0}>
                 <text fg={theme.text.feedback.warning.base}>{"△"}</text>
-                <text fg={theme.text.base}>{props.request.action === "thesis" ? "Save this view?" : "Permission required"}</text>
+                <text fg={theme.text.base}>{props.request.action === "thesis"
+                    ? "Save this view?"
+                    : props.request.action === "order"
+                      ? "Place this paper order?"
+                      : "Permission required"}</text>
               </box>
               <Show when={props.request.action !== "shell" && current.title}>
                 <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
@@ -233,6 +239,8 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               options={
                 props.request.action === "thesis"
                   ? { once: "Save thesis", reject: "Not now" }
+                  : props.request.action === "order"
+                  ? { once: "Place", reject: "Cancel" }
                   : props.request.save?.length
                   ? {
                       once: permissionOptionLabel("once"),

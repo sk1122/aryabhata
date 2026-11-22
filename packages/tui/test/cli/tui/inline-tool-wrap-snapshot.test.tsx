@@ -200,6 +200,15 @@ describe("TUI inline tool wrapping", () => {
     ).toBe("session.prompt [text=first line second line]")
   })
 
+  // aryabhata: tools that ask the trader read as what they ask.
+  test("summarizes the trading desk's asking tools by what they ask", () => {
+    expect(genericToolSummary("thesis_save", { title: "Ceasefire is complacent", statement: "long text" })).toBe(
+      "Save thesis “Ceasefire is complacent”",
+    )
+    expect(genericToolSummary("paper_order", { ticker: "FED-INCR-DEC26.Y", side: "buy", usd: 500 })).toBe("Paper buy $500 FED-INCR-DEC26.Y")
+    expect(genericToolSummary("paper_order", { ticker: "FED-INCR-DEC26.Y", side: "sell" })).toBe("Paper sell all FED-INCR-DEC26.Y")
+  })
+
   test("summarizes generic tool arguments on one line", () => {
     expect(
       genericToolSummary("demo_search_catalog", {

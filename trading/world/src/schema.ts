@@ -300,4 +300,41 @@ create table if not exists activity (
   at integer not null
 );
 create index if not exists activity_session on activity (session_id, at);
+
+-- Paper trading: fake money, real order books. One account; a reset starts a new epoch.
+create table if not exists paper_account (
+  id integer primary key check (id = 1),
+  start_cash real not null,
+  epoch integer not null,
+  day text,
+  day_start_equity real
+);
+
+-- Every paper order, filled against the live book at the moment it was placed. Never edited.
+create table if not exists paper_order (
+  id integer primary key autoincrement,
+  epoch integer not null,
+  instrument_id text not null,
+  side text not null,
+  shares real not null,
+  avg_price real not null,
+  fee real not null,
+  mid real,
+  book_as_of integer not null,
+  thesis_id text,
+  breaches text,
+  placed_by text not null,
+  created_at integer not null
+);
+create index if not exists paper_order_epoch on paper_order (epoch, instrument_id);
+create trigger if not exists paper_order_no_update before update on paper_order
+  begin select raise(abort, 'paper orders are append-only'); end;
+create trigger if not exists paper_order_no_delete before delete on paper_order
+  begin select raise(abort, 'paper orders are append-only'); end;
+
+-- The trader's risk limits, by rule name.
+create table if not exists risk_limit (
+  rule text primary key,
+  value real not null
+);
 `
