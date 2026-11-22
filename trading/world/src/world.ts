@@ -1,4 +1,6 @@
 import { Database } from "bun:sqlite"
+import { mkdirSync } from "fs"
+import path from "path"
 import type {
   Account,
   Book,
@@ -56,9 +58,13 @@ export class World {
   private readonly freshness: Freshness
 
   constructor(options: WorldOptions) {
+    if (options.path !== ":memory:") mkdirSync(path.dirname(options.path), { recursive: true })
     this.db = new Database(options.path, { create: true, strict: true })
     this.db.exec("pragma journal_mode = wal; pragma foreign_keys = on;")
     this.db.exec(DDL)
+    // Columns added after a table first shipped; older world.db files get them here.
+    const columns = this.db.query<{ name: string }, []>("pragma table_info(position)").all()
+    if (!columns.some((c) => c.name === "status")) this.db.exec("alter table position add column status text")
     this.db.query("insert or ignore into meta (key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION))
     this.venues = new Map(options.venues.map((venue) => [venue.id, venue]))
     this.now = options.now ?? (() => new Date())
@@ -210,8 +216,8 @@ export class World {
     const positions = await this.venue(account.venue).positions(account)
     const fetchedAt = this.now().getTime()
     const insert = this.db.query(
-      `insert into position (venue, account_ref, instrument_id, size, avg_entry, mark, value_usd, unrealized_pnl_usd, as_of, source, fetched_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into position (venue, account_ref, instrument_id, size, avg_entry, mark, value_usd, unrealized_pnl_usd, status, as_of, source, fetched_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     this.db.transaction(() => {
       positions.forEach((p) =>
@@ -224,6 +230,7 @@ export class World {
           p.mark ?? null,
           p.valueUsd ?? null,
           p.unrealizedPnlUsd ?? null,
+          p.status ?? null,
           p.asOf.getTime(),
           p.source,
           fetchedAt,
@@ -303,6 +310,23 @@ export class World {
     this.db.query("insert or replace into alias (alias, target) values (?, ?)").run(name.trim().toUpperCase(), resolved)
   }
 
+  removeAccount(account: Pick<Account, "venue" | "ref">) {
+    this.db.query("delete from account where venue = ? and ref = ?").run(account.venue, account.ref)
+  }
+
+  /** The instrument a chat is looking at, so commands without a ticker apply to it. */
+  focus(sessionID: string) {
+    return this.db
+      .query<{ instrument_id: string }, [string]>("select instrument_id from focus where session_id = ?")
+      .get(sessionID)?.instrument_id
+  }
+
+  setFocus(sessionID: string, instrumentId: string) {
+    this.db
+      .query("insert or replace into focus (session_id, instrument_id, updated_at) values (?, ?, ?)")
+      .run(sessionID, instrumentId, this.now().getTime())
+  }
+
   aliases() {
     return this.db.query<{ alias: string; target: string }, []>("select * from alias order by alias").all()
   }
@@ -322,7 +346,11 @@ export class World {
       .query<{ base: string }, [string]>("select base from ticker where event_id = ?")
       .get(instrument.eventId!)
     if (existing) return existing.base
-    const title = String(instrument.terms.question ?? instrument.name)
+    // Without the venue's question, use the name minus its " — Outcome" suffix, so both outcomes share a base.
+    const title =
+      typeof instrument.terms.question === "string"
+        ? instrument.terms.question
+        : instrument.name.replace(new RegExp(`\\s+—\\s+${escape(instrument.outcome ?? "")}$`), "")
     const base = freeBase(tickerBase(title, instrument.terms.endDate as string | undefined), (candidate) =>
       Boolean(this.db.query("select 1 from ticker where base = ?").get(candidate)),
     )
@@ -378,6 +406,7 @@ export class World {
         mark: row.mark ?? undefined,
         valueUsd: row.value_usd ?? undefined,
         unrealizedPnlUsd: row.unrealized_pnl_usd ?? undefined,
+        status: (row.status ?? undefined) as Position["status"],
         asOf: new Date(row.as_of),
         source: row.source,
       }))
@@ -479,6 +508,7 @@ interface PositionRow {
   mark: number | null
   value_usd: number | null
   unrealized_pnl_usd: number | null
+  status: string | null
   as_of: number
   source: string
 }
@@ -561,3 +591,5 @@ function toResolution(row: ResolutionRow): Resolution {
     source: row.source,
   }
 }
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

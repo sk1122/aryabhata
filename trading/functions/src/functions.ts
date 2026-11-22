@@ -1,0 +1,421 @@
+import type { Interval, Quote } from "@aryabhata/venue-sdk"
+import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
+import { FnError, type Fn, FnRegistry } from "./fn"
+import { downsample, fill } from "./math"
+
+export interface SearchData {
+  query: string
+  /** One row per market; `ticker` opens it (its YES outcome, or the first). */
+  markets: {
+    ticker: string
+    title: string
+    endDate?: string
+    active: boolean
+    outcomes: { ticker: string; outcome?: string; mid?: number }[]
+  }[]
+  asOf: string
+}
+
+export const search: Fn<SearchData> = {
+  name: "search",
+  title: "Search markets",
+  usage: "<words>",
+  description: "Find markets by name; pick one to open it",
+  instrument: "none",
+  tool: { name: "market_search", description: "Search prediction markets by words. Returns one line per market: ticker, prices in cents, question." },
+  async run({ args }, world) {
+    const query = args.join(" ")
+    if (!query) throw new FnError("Type what to look for, e.g. /search fed rate cut")
+    const found = await world.search(query, { limit: 40, activeOnly: true })
+    const quotes = found.length ? await world.quotes(found.map((i) => i.id)) : []
+    const mid = new Map(quotes.map((q) => [q.instrumentId, midOf(q)]))
+    const markets = [...Map.groupBy(found, (i) => i.eventId ?? i.id).values()].slice(0, 15).map((outcomes) => {
+      const open = outcomes.find((o) => o.outcome?.toLowerCase() === "yes") ?? outcomes[0]!
+      return {
+        ticker: open.ticker,
+        title: String(open.terms.question ?? open.name.replace(/\s+—\s+[^—]+$/, "")),
+        endDate: typeof open.terms.endDate === "string" ? open.terms.endDate : undefined,
+        active: open.active,
+        outcomes: outcomes.map((o) => ({ ticker: o.ticker, outcome: o.outcome, mid: mid.get(o.id) })),
+      }
+    })
+    const when = quotes[0]?.asOf ?? new Date()
+    return {
+      title: `Search “${query}”`,
+      notice: `${markets.length} markets for “${query}”`,
+      text: [
+        `Markets matching "${query}" (prices as of ${asOf(when)}):`,
+        ...markets.map((m) => `${m.ticker}  ${m.outcomes.map((o) => `${o.outcome ?? "?"} ${price(o.mid)}`).join(" / ")}  ${m.title}`),
+      ].join("\n"),
+      data: { query, markets, asOf: when.toISOString() },
+    }
+  },
+}
+
+export interface MarketData {
+  ticker: string
+  name: string
+  outcome?: string
+  question: string
+  rules: string
+  endDate?: string
+  category?: string
+  resolutionSource?: string
+  quote: { bid?: number; ask?: number; mid?: number; last?: number; asOf: string; source: string }
+  siblings: { ticker: string; outcome?: string; mid?: number }[]
+  tickSize?: number
+  minOrderSize?: number
+  fees?: string
+}
+
+export const market: Fn<MarketData> = {
+  name: "market",
+  title: "Market",
+  usage: "[ticker]",
+  description: "Question, resolution rules, end date and current price",
+  instrument: "required",
+  tool: {
+    name: "market_details",
+    description: "Details of one market by ticker: question, resolution rules, end date, fees and current bid/ask/mid.",
+  },
+  async run({ instrumentId, args }, world) {
+    if (args[0]) throw new FnError(`No market called “${args[0]}”. Find it with /search ${args[0]}`)
+    const instrument = await world.instrument(instrumentId!)
+    const event = instrument.eventId ? await world.event(instrument.eventId) : undefined
+    const ids = event?.instrumentIds ?? [instrument.id]
+    const quotes = await world.quotes(ids)
+    const own = quotes.find((q) => q.instrumentId === instrument.id)
+    if (!own) throw new FnError(`no quote for ${instrument.ticker}`)
+    const siblings = await Promise.all(
+      ids.map(async (id) => {
+        const sibling = await world.instrument(id)
+        return { ticker: sibling.ticker, outcome: sibling.outcome, mid: midOf(quotes.find((q) => q.instrumentId === id)) }
+      }),
+    )
+    const terms = instrument.terms
+    const fee = terms.feeSchedule as { rate?: number; takerOnly?: boolean } | undefined
+    const data: MarketData = {
+      ticker: instrument.ticker,
+      name: instrument.name,
+      outcome: instrument.outcome,
+      question: String(terms.question ?? instrument.name),
+      rules: event?.resolutionRule ?? String(terms.description ?? ""),
+      endDate: typeof terms.endDate === "string" ? terms.endDate : undefined,
+      category: event?.category,
+      resolutionSource: typeof terms.resolutionSource === "string" ? terms.resolutionSource : undefined,
+      quote: { bid: own.bid, ask: own.ask, mid: midOf(own), last: own.last, asOf: own.asOf.toISOString(), source: own.source },
+      siblings,
+      tickSize: typeof terms.tickSize === "number" ? terms.tickSize : undefined,
+      minOrderSize: typeof terms.minOrderSize === "number" ? terms.minOrderSize : undefined,
+      fees: fee?.rate !== undefined ? `${(fee.rate * 100).toFixed(1)}% ${fee.takerOnly ? "taker only" : "maker and taker"}` : undefined,
+    }
+    return {
+      title: data.ticker,
+      notice: `${data.ticker} ${data.outcome ?? ""} bid ${price(own.bid)} / ask ${price(own.ask)}`.replace(/\s+/g, " "),
+      text: [
+        `${data.ticker}: ${data.question}${data.outcome ? ` — outcome "${data.outcome}"` : ""}`,
+        `Price as of ${asOf(own.asOf)} (${own.source}): bid ${price(own.bid)}, ask ${price(own.ask)}, mid ${price(data.quote.mid)}.`,
+        `Ends ${data.endDate ?? "unknown"}.${data.category ? ` Category: ${data.category}.` : ""}${data.fees ? ` Fees: ${data.fees}.` : ""}`,
+        `Other outcomes: ${siblings
+          .filter((s) => s.ticker !== data.ticker)
+          .map((s) => `${s.ticker} ${price(s.mid)}`)
+          .join(", ") || "none"}.`,
+        `Resolution rules: ${data.rules}`,
+      ].join("\n"),
+      data,
+    }
+  },
+}
+
+const RANGES: Record<string, { ms: number; interval: Interval }> = {
+  "1d": { ms: 86_400_000, interval: "5m" },
+  "1w": { ms: 7 * 86_400_000, interval: "1h" },
+  "1m": { ms: 30 * 86_400_000, interval: "6h" },
+  all: { ms: 730 * 86_400_000, interval: "1d" },
+}
+
+export interface ChartData {
+  ticker: string
+  name: string
+  range: string
+  points: { t: string; p: number }[]
+  open?: number
+  last?: number
+  high?: number
+  low?: number
+  asOf: string
+}
+
+export const chart: Fn<ChartData> = {
+  name: "chart",
+  title: "Chart",
+  usage: "[ticker] [1d|1w|1m|all]",
+  description: "Price history of a market",
+  instrument: "required",
+  argument: /^(1d|1w|1m|all)$/i,
+  tool: {
+    name: "market_chart",
+    description: "Price history of one market by ticker over 1d, 1w, 1m or all: open, last, high, low and change.",
+  },
+  async run({ instrumentId, args }, world) {
+    const range = (args[0] ?? "1w").toLowerCase()
+    const spec = RANGES[range]
+    if (!spec) throw new FnError(`Chart range is one of ${Object.keys(RANGES).join(", ")}, e.g. /chart 1m`)
+    const instrument = await world.instrument(instrumentId!)
+    const to = new Date()
+    const candles = await world.history(instrument.id, { from: new Date(to.getTime() - spec.ms), to }, spec.interval)
+    const closes = candles.map((c) => c.close)
+    const data: ChartData = {
+      ticker: instrument.ticker,
+      name: instrument.name,
+      range,
+      points: downsample(candles, 160).map((c) => ({ t: c.time.toISOString(), p: c.close })),
+      open: closes[0],
+      last: closes.at(-1),
+      high: closes.length ? Math.max(...closes) : undefined,
+      low: closes.length ? Math.min(...closes) : undefined,
+      asOf: (candles.at(-1)?.time ?? to).toISOString(),
+    }
+    const change = data.open !== undefined && data.last !== undefined ? points(data.last - data.open) : "—"
+    return {
+      title: `${data.ticker} · ${range}`,
+      notice: `${data.ticker} ${range}: ${price(data.open)} → ${price(data.last)} (${change})`,
+      text:
+        candles.length === 0
+          ? `${data.ticker} has no price history over ${range}.`
+          : `${data.ticker} price over ${range} (${candles.length} points, last at ${asOf(data.asOf)}): open ${price(data.open)}, last ${price(data.last)}, high ${price(data.high)}, low ${price(data.low)}, change ${change}.`,
+      data,
+    }
+  },
+}
+
+export interface BookData {
+  ticker: string
+  bids: { price: number; size: number }[]
+  asks: { price: number; size: number }[]
+  mid?: number
+  spread?: number
+  size?: number
+  buy?: ReturnType<typeof fill>
+  sell?: ReturnType<typeof fill>
+  asOf: string
+  source: string
+}
+
+export const book: Fn<BookData> = {
+  name: "book",
+  title: "Order book",
+  usage: "[ticker] [size]",
+  description: "Order book depth; with a size, the average fill price and slippage",
+  instrument: "required",
+  argument: /^[\d,_.]+$/,
+  tool: {
+    name: "market_book",
+    description:
+      "Order book of one market by ticker. With size (shares), the average price to buy or sell that many and the slippage from mid.",
+  },
+  async run({ instrumentId, args }, world) {
+    const size = args[0] ? Number(args[0].replace(/[,_]/g, "")) : undefined
+    if (size !== undefined && !(size > 0)) throw new FnError("Size is a number of shares, e.g. /book 1000")
+    const instrument = await world.instrument(instrumentId!)
+    const depth = await world.book(instrument.id)
+    const bestBid = depth.bids[0]?.price
+    const bestAsk = depth.asks[0]?.price
+    const mid = bestBid !== undefined && bestAsk !== undefined ? (bestBid + bestAsk) / 2 : undefined
+    const data: BookData = {
+      ticker: instrument.ticker,
+      bids: depth.bids.slice(0, 12),
+      asks: depth.asks.slice(0, 12),
+      mid,
+      spread: bestBid !== undefined && bestAsk !== undefined ? bestAsk - bestBid : undefined,
+      size,
+      buy: size ? fill(depth.asks, size) : undefined,
+      sell: size ? fill(depth.bids, size) : undefined,
+      asOf: depth.asOf.toISOString(),
+      source: depth.source,
+    }
+    const fillLine = (side: string, f?: ReturnType<typeof fill>) =>
+      f?.avgPrice === undefined
+        ? `${side} ${shares(size!)}: no liquidity`
+        : `${side} ${shares(f.filled)}${f.complete ? "" : ` of ${shares(size!)} (book too thin)`} at avg ${price(f.avgPrice)}, slippage ${cents(mid === undefined ? undefined : Math.abs(f.avgPrice - mid))} from mid, ${usd(f.costUsd)}`
+    return {
+      title: `${data.ticker} book`,
+      notice: `${data.ticker} book: ${price(bestBid)} / ${price(bestAsk)}${size ? `, ${shares(size)} shares` : ""}`,
+      text: [
+        `${data.ticker} order book as of ${asOf(depth.asOf)} (${depth.source}): best bid ${price(bestBid)}, best ask ${price(bestAsk)}, spread ${cents(data.spread)}.`,
+        `Top bids: ${data.bids.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
+        `Top asks: ${data.asks.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
+        ...(size ? [fillLine("Buy", data.buy) + ".", fillLine("Sell", data.sell) + "."] : []),
+      ].join("\n"),
+      data,
+    }
+  },
+}
+
+export interface PortfolioData {
+  rows: {
+    account: string
+    ticker: string
+    name: string
+    status: "open" | "resolved"
+    size: number
+    avgEntry?: number
+    mark?: number
+    valueUsd?: number
+    pnlUsd?: number
+  }[]
+  totalValueUsd: number
+  totalPnlUsd: number
+  accounts: number
+  asOf?: string
+}
+
+export const portfolio: Fn<PortfolioData> = {
+  name: "portfolio",
+  title: "Portfolio",
+  usage: "",
+  description: "Positions, value and P&L across your accounts",
+  instrument: "none",
+  tool: {
+    name: "portfolio",
+    description: "The trader's open positions across their accounts: size, entry, mark, value and unrealized P&L, with totals.",
+  },
+  async run(_input, world) {
+    const accounts = world.accounts()
+    if (accounts.length === 0)
+      return {
+        title: "Portfolio",
+        notice: "No accounts yet",
+        text: "The trader has not added any accounts. They can add a Polymarket wallet with /account add 0x...",
+        data: { rows: [], totalValueUsd: 0, totalPnlUsd: 0, accounts: 0 },
+      }
+    const positions = (await Promise.all(accounts.map((a) => world.positions(a)))).flat()
+    const rows = await Promise.all(
+      positions.map(async (p) => {
+        const instrument = await world.instrument(p.instrumentId)
+        return {
+          account: p.account.label ?? short(p.account.ref),
+          ticker: instrument.ticker,
+          name: instrument.name,
+          status: p.status ?? ("open" as const),
+          size: p.size,
+          avgEntry: p.avgEntry,
+          mark: p.mark,
+          valueUsd: p.valueUsd,
+          pnlUsd: p.unrealizedPnlUsd,
+        }
+      }),
+    )
+    rows.sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved") || (b.valueUsd ?? 0) - (a.valueUsd ?? 0))
+    const totalValueUsd = rows.reduce((sum, r) => sum + (r.valueUsd ?? 0), 0)
+    const totalPnlUsd = rows.reduce((sum, r) => sum + (r.pnlUsd ?? 0), 0)
+    const when = positions[0]?.asOf
+    return {
+      title: "Portfolio",
+      notice: `${rows.length} positions, ${usd(totalValueUsd)} (${signedUsd(totalPnlUsd)})`,
+      text: [
+        `Portfolio as of ${when ? asOf(when) : "now"} across ${accounts.length} account(s): value ${usd(totalValueUsd)}, unrealized P&L ${signedUsd(totalPnlUsd)}.`,
+        ...rows.map(
+          (r) =>
+            `${r.ticker}${r.status === "resolved" ? " (settled)" : ""}  ${shares(r.size)} @ ${price(r.avgEntry)} → ${price(r.mark)}  value ${usd(r.valueUsd)}  P&L ${signedUsd(r.pnlUsd)}  ${r.name}`,
+        ),
+      ].join("\n"),
+      data: { rows, totalValueUsd, totalPnlUsd, accounts: accounts.length, asOf: when?.toISOString() },
+    }
+  },
+}
+
+export interface AccountData {
+  accounts: { venue: string; ref: string; label?: string }[]
+  changed?: string
+}
+
+export const account: Fn<AccountData> = {
+  name: "account",
+  title: "Accounts",
+  usage: "[add <0x address> [label] | remove <0x address>]",
+  description: "Add, remove or list the Polymarket wallets your portfolio reads (address only, no keys)",
+  instrument: "none",
+  async run({ args }, world) {
+    const [action, address, ...label] = args
+    const list = () => world.accounts().map((a) => ({ venue: a.venue, ref: a.ref, label: a.label }))
+    if (!action) return accountOutput(list())
+    if (!address || !/^0x[0-9a-fA-F]{40}$/.test(address))
+      throw new FnError("That doesn't look like a wallet address. It starts with 0x and has 40 more characters.")
+    const ref = address.toLowerCase()
+    if (action === "add") {
+      world.addAccount({ venue: "polymarket", ref, label: label.join(" ") || undefined })
+      return accountOutput(list(), `added ${short(ref)}`)
+    }
+    if (action === "remove") {
+      world.removeAccount({ venue: "polymarket", ref })
+      return accountOutput(list(), `removed ${short(ref)}`)
+    }
+    throw new FnError("Use /account, /account add 0x… [label] or /account remove 0x…")
+  },
+}
+
+function accountOutput(accounts: AccountData["accounts"], changed?: string) {
+  return {
+    title: "Accounts",
+    notice: changed ? `Account ${changed}` : `${accounts.length} account(s)`,
+    text: accounts.length
+      ? `Accounts: ${accounts.map((a) => `${a.venue} ${a.ref}${a.label ? ` (${a.label})` : ""}`).join("; ")}.`
+      : "No accounts added.",
+    data: { accounts, changed },
+  }
+}
+
+export interface AliasData {
+  aliases: { alias: string; ticker: string }[]
+  added?: string
+}
+
+export const alias: Fn<AliasData> = {
+  name: "alias",
+  title: "Aliases",
+  usage: "[ticker name]",
+  description: "Give a market your own short name, or list your names",
+  instrument: "optional",
+  async run({ instrumentId, args }, world) {
+    const list = async () =>
+      Promise.all(
+        world.aliases().map(async (a) => ({ alias: a.alias, ticker: (await world.instrument(a.target)).ticker })),
+      )
+    if (!instrumentId || !args[0]) {
+      const aliases = await list()
+      return {
+        title: "Aliases",
+        notice: `${aliases.length} alias(es)`,
+        text: aliases.length ? aliases.map((a) => `${a.alias} → ${a.ticker}`).join("\n") : "No aliases.",
+        data: { aliases },
+      }
+    }
+    const name = args[0]
+    if (!/^[A-Za-z][A-Za-z0-9-]{0,23}$/.test(name)) throw new FnError("A name starts with a letter and uses letters, digits or dashes")
+    world.alias(name, instrumentId)
+    const aliases = await list()
+    const ticker = (await world.instrument(instrumentId)).ticker
+    return {
+      title: "Aliases",
+      notice: `${name.toUpperCase()} → ${ticker}`,
+      text: `${name.toUpperCase()} now means ${ticker}.`,
+      data: { aliases, added: name.toUpperCase() },
+    }
+  },
+}
+
+export function defaultRegistry() {
+  return new FnRegistry()
+    .register(search)
+    .register(market)
+    .register(chart)
+    .register(book)
+    .register(portfolio)
+    .register(account)
+    .register(alias)
+}
+
+
+const midOf = (q?: Quote) => q?.mid ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : q?.last)
+const short = (ref: string) => `${ref.slice(0, 6)}…${ref.slice(-4)}`

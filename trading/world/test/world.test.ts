@@ -110,14 +110,14 @@ describe("tickers", () => {
   test("search assigns a short ticker per outcome", async () => {
     const { world } = setup()
     const found = await world.search("rain")
-    expect(found.map((i) => i.ticker).sort()).toEqual(["RAIN-TOMORR-JAN26.N", "RAIN-TOMORR-JAN26.Y"])
+    expect(found.map((i) => i.ticker).sort()).toEqual(["RAIN-TMRW-JAN26.N", "RAIN-TMRW-JAN26.Y"])
   })
 
   test("a bare base resolves to YES; a suffix picks the outcome", async () => {
     const { world } = setup()
     await world.search("rain")
-    expect(world.resolve("RAIN-TOMORR-JAN26")).toBe("dummy:RAIN.Y")
-    expect(world.resolve("rain-tomorr-jan26.n")).toBe("dummy:RAIN.N")
+    expect(world.resolve("RAIN-TMRW-JAN26")).toBe("dummy:RAIN.Y")
+    expect(world.resolve("rain-tmrw-jan26.n")).toBe("dummy:RAIN.N")
     expect(world.resolve("NOPE")).toBeUndefined()
   })
 
@@ -126,7 +126,7 @@ describe("tickers", () => {
     await world.search("rain")
     venue.title = "Will it rain heavily tomorrow in the city?"
     const found = await world.search("rain")
-    expect(found.map((i) => i.ticker).sort()).toEqual(["RAIN-TOMORR-JAN26.N", "RAIN-TOMORR-JAN26.Y"])
+    expect(found.map((i) => i.ticker).sort()).toEqual(["RAIN-TMRW-JAN26.N", "RAIN-TMRW-JAN26.Y"])
   })
 
   test("two events with the same title get different tickers", async () => {
@@ -134,14 +134,14 @@ describe("tickers", () => {
     venue.copies = 1
     const found = await world.search("rain")
     expect(new Set(found.map((i) => i.ticker))).toEqual(
-      new Set(["RAIN-TOMORR-JAN26.Y", "RAIN-TOMORR-JAN26.N", "RAIN-TOMORR-JAN26-2.Y", "RAIN-TOMORR-JAN26-2.N"]),
+      new Set(["RAIN-TMRW-JAN26.Y", "RAIN-TMRW-JAN26.N", "RAIN-TMRW-JAN26-2.Y", "RAIN-TMRW-JAN26-2.N"]),
     )
   })
 
   test("aliases win over generated tickers", async () => {
     const { world } = setup()
     await world.search("rain")
-    world.alias("wet", "RAIN-TOMORR-JAN26.N")
+    world.alias("wet", "RAIN-TMRW-JAN26.N")
     expect(world.resolve("WET")).toBe("dummy:RAIN.N")
     expect(() => world.alias("x", "UNKNOWN")).toThrow()
   })
@@ -149,14 +149,14 @@ describe("tickers", () => {
   test("find searches stored names and tickers without calling the venue", async () => {
     const { venue, world } = setup()
     await world.search("rain")
-    expect(world.find("rain yes").map((i) => i.ticker)).toEqual(["RAIN-TOMORR-JAN26.Y"])
-    expect(world.find("tomorr").length).toBe(2)
+    expect(world.find("rain yes").map((i) => i.ticker)).toEqual(["RAIN-TMRW-JAN26.Y"])
+    expect(world.find("tmrw").length).toBe(2)
     expect(venue.calls.search).toBe(1)
   })
 
   test("base, outcome code and clash rules", () => {
     expect(tickerBase("Will the Fed cut rates in March 2026?", "2026-03-18T00:00:00Z")).toBe("FED-CUT-RATES-MAR26")
-    expect(tickerBase("Oklahoma State vs. Arizona State", "2026-11-22T03:15:00Z")).toBe("OKLAHO-STATE-ARIZON-NOV26")
+    expect(tickerBase("Oklahoma State vs. Arizona State", "2026-11-22T03:15:00Z")).toBe("OKLH-STATE-ARZN-NOV26")
     expect(tickerBase("?!")).toBe("MKT")
     expect(outcomeCode("Yes")).toBe("Y")
     expect(outcomeCode("no")).toBe("N")

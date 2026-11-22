@@ -110,7 +110,6 @@ import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { WebSearchPlugins } from "./websearch/index.js"
-import { SkillPlugin } from "./skill.js"
 import { VcsHgPlugin } from "./vcs/hg.js"
 import { ToolInputRepairPlugin } from "./tool-input-repair.js"
 import { VcsGitPlugin } from "./vcs/git.js"
@@ -255,7 +254,7 @@ const pre = [
   ForkNoticePlugin.Plugin,
   CommandPlugin.Plugin,
   GoalPlugin.Plugin,
-  SkillPlugin.Plugin,
+  // aryabhata: SkillPlugin removed; its built-in skills are opencode's own help and issue reporter.
   VcsHgPlugin.Plugin,
   ModelsDevPlugin,
   ...ProviderPlugins,

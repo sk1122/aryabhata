@@ -1,5 +1,8 @@
 // aryabhata: the trading agents replace the coding agents, and the engine's own
 // permission evaluation enforces each agent's tool limits.
+import { mkdtempSync } from "fs"
+import os from "os"
+import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { TradingPlugin } from "@aryabhata/plugin"
@@ -18,7 +21,8 @@ import { agentHost, host } from "./plugin/host"
 
 const testLocation = location({ directory: AbsolutePath.make("/project") })
 const locationLayer = Layer.succeed(Location.Service, Location.Service.of(testLocation))
-const global = Global.make({ data: "/home/u/.local/share/aryabhata", config: "/config", tmp: "/tmp/aryabhata" })
+const data = mkdtempSync(path.join(os.tmpdir(), "aryabhata-agents-"))
+const global = Global.make({ data, config: "/config", tmp: "/tmp/aryabhata" })
 const globalLayer = Layer.succeed(Global.Service, Global.Service.of(global))
 
 const it = testEffect(
@@ -28,11 +32,41 @@ const it = testEffect(
   ]) as unknown as Layer.Layer<unknown, never>,
 )
 
+/** What the trading plugin registered besides agents: its RPC handlers and its tools. */
+const registered = { handlers: undefined as undefined | Record<string, (input: unknown, context: unknown) => Effect.Effect<unknown, unknown>>, tools: [] as { name: string }[] }
+
+const tradingHost = (agent: Agent.Interface) =>
+  host({
+    agent: agentHost(agent),
+    rpc: Object.assign(
+      () => {
+        throw new Error("unused rpc.client")
+      },
+      {
+        register: (_definition: unknown, handlers: typeof registered.handlers) =>
+          Effect.sync(() => {
+            registered.handlers = handlers
+            return { dispose: Effect.void, events: { emit: () => Effect.void } }
+          }),
+      },
+    ) as never,
+    tool: {
+      transform: (update: (editor: unknown) => void) =>
+        Effect.sync(() => {
+          registered.tools = []
+          update({ add: (tool: { name: string }) => registered.tools.push(tool) })
+        }),
+      reload: () => Effect.die("unused tool.reload"),
+      list: () => Effect.die("unused tool.list"),
+      hook: () => Effect.die("unused tool.hook"),
+    } as never,
+  })
+
 const load = Effect.gen(function* () {
   const agent = yield* Agent.Service
   // Same order as the built-in plugin list: the engine's agents first, then ours.
   yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agent) }))
-  yield* TradingPlugin.effect(host({ agent: agentHost(agent) }))
+  yield* TradingPlugin.effect(tradingHost(agent)).pipe(Effect.provideService(Global.Service, Global.Service.of(global)))
   return agent
 })
 
@@ -105,12 +139,43 @@ describe("aryabhata agents", () => {
 
   it.effect("every agent can read back large tool output saved under the data folder", () =>
     Effect.gen(function* () {
-      const saved = `${global.data}/tool-output/abc123`
+      const saved = "/home/u/.local/share/aryabhata/tool-output/abc123"
       for (const id of ["desk", "researcher", "analyst"]) {
         const info = yield* agent(id)
         expect(effect(info, "external_directory", saved)).toBe("allow")
         expect(effect(info, "read", saved)).toBe("allow")
       }
+    }),
+  )
+})
+
+describe("aryabhata market tools and commands", () => {
+  it.effect("registers the market tools; desk may use all, researcher may search and read details", () =>
+    Effect.gen(function* () {
+      const desk = yield* agent("desk")
+      const researcher = yield* agent("researcher")
+      const analyst = yield* agent("analyst")
+      const names = registered.tools.map((tool) => tool.name).sort()
+      expect(names).toEqual(["market_book", "market_chart", "market_details", "market_search", "portfolio"])
+      for (const name of names) expect(effect(desk, name)).toBe("allow")
+      expect(effect(researcher, "market_search")).toBe("allow")
+      expect(effect(researcher, "market_details")).toBe("allow")
+      expect(effect(researcher, "portfolio")).toBe("deny")
+      for (const name of names) expect(effect(analyst, name)).toBe("deny")
+    }),
+  )
+
+  it.effect("serves the slash commands over RPC", () =>
+    Effect.gen(function* () {
+      yield* load
+      const commands = (yield* registered.handlers!.commands!({}, {})) as { name: string }[]
+      expect(commands.map((c) => c.name)).toEqual(["search", "market", "chart", "book", "portfolio", "account", "alias"])
+      const result = (yield* registered.handlers!.run!({ name: "account" }, {})) as { text: string }
+      expect(result.text).toBe("No accounts added.")
+      const failure = yield* Effect.flip(
+        registered.handlers!.run!({ name: "chart" }, { error: (name: string, message: string) => ({ name, message }) }),
+      )
+      expect(failure).toMatchObject({ name: "invalid", message: expect.stringContaining("Pick a market first") })
     }),
   )
 })

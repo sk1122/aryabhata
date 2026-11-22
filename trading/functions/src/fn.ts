@@ -1,60 +1,73 @@
-import type { Capability } from "@aryabhata/venue-sdk"
+import type { World } from "@aryabhata/world"
 
 /**
- * One function, defined once. The registry turns it into a terminal command
- * (`TICKER CODE args`), a widget, a context summary, and optionally an agent tool.
- * Functions read the world model only, never the model, so their numbers are exact.
+ * One function, defined once. The registry turns it into a slash command
+ * (`/chart FED-CUT-MAR26 1w`), an agent tool, a side-panel widget and a chat
+ * notice. Functions read the world store only, never the model, so their
+ * numbers are exact and carry the time they were true.
  */
-export interface Fn<Args = Record<string, unknown>, Data = unknown> {
-  /** Bloomberg-style mnemonic, upper case: "GP", "OB", "PORT". */
-  code: string
+export interface Fn<Data = unknown> {
+  /** Slash command name, lower case: "chart" for `/chart`. */
+  name: string
   title: string
-  /** One line for HELP and the palette. */
-  help: string
-  /** Whether the function takes an instrument (from the command or the current focus). */
+  /** Usage shown in completion and help, e.g. "[ticker] [1d|1w|1m|all]". */
+  usage: string
+  description: string
+  /** Whether the first argument is an instrument, falling back to the chat's focus. */
   instrument: "required" | "optional" | "none"
-  /** Parses positional args after the code, e.g. `GP 1M` -> { range: "1M" }. */
-  parseArgs(args: string[]): Args
-  /** Venue capabilities the function needs; hidden for venues without them. */
-  needs: Capability[]
-  query(input: FnInput<Args>, ctx: FnContext): Promise<Data>
-  /** Short text that enters the agent's context when the user opens this. */
-  summary(data: Data): string
-  /** Agent-callable form. Omit for functions only the user should run. */
+  /** What the function's own first argument looks like (a range, a size), so it is not mistaken for a ticker. */
+  argument?: RegExp
+  run(input: FnInput, world: World): Promise<Output<Data>>
+  /** Agent-callable form. Omit for functions only the trader should run. */
   tool?: { name: string; description: string }
 }
 
-export interface FnInput<Args> {
+export interface FnInput {
+  /** Resolved instrument id, when the function takes one. */
   instrumentId?: string
-  args: Args
+  /** Remaining arguments after the ticker. */
+  args: string[]
 }
 
-/** What a function may read. Filled in by the world package. */
-export interface FnContext {
-  now: Date
+/** What a function returns before the runner adds its name and the new focus. */
+export interface Output<Data> {
+  title: string
+  /** One line for the chat transcript. */
+  notice: string
+  /** Full plain-text result the agent reads, with as-of times. */
+  text: string
+  /** Structured data for the widget. JSON-serializable: dates are ISO strings. */
+  data: Data
+}
+
+/** A completed command, as sent to the TUI and stored in the chat. */
+export interface Result<Data = unknown> extends Output<Data> {
+  fn: string
+  /** Instrument the chat should now focus on, if the command looked at one. */
+  focus?: string
+}
+
+/** A mistake the trader can fix (unknown ticker, bad arguments). Shown as-is. */
+export class FnError extends Error {
+  override name = "FnError"
 }
 
 export class FnRegistry {
-  private readonly byCode = new Map<string, Fn<any, any>>()
+  private readonly byName = new Map<string, Fn<any>>()
 
-  register(fn: Fn<any, any>) {
-    const code = fn.code.toUpperCase()
-    if (!/^[A-Z]{2,5}$/.test(code)) throw new Error(`function code must be 2-5 letters: ${fn.code}`)
-    if (this.byCode.has(code)) throw new Error(`duplicate function code: ${code}`)
-    this.byCode.set(code, fn)
+  register(fn: Fn<any>) {
+    if (!/^[a-z][a-z-]{1,15}$/.test(fn.name)) throw new Error(`function name must be 2-16 lower-case letters: ${fn.name}`)
+    if (this.byName.has(fn.name)) throw new Error(`duplicate function: ${fn.name}`)
+    this.byName.set(fn.name, fn)
     return this
   }
 
-  get(code: string) {
-    return this.byCode.get(code.toUpperCase())
-  }
-
-  has(code: string) {
-    return this.byCode.has(code.toUpperCase())
+  get(name: string) {
+    return this.byName.get(name.toLowerCase())
   }
 
   all() {
-    return [...this.byCode.values()]
+    return [...this.byName.values()]
   }
 
   tools() {

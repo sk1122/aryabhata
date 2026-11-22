@@ -41,6 +41,7 @@ const native = (id: string) => (id.startsWith(`${VENUE}:`) ? id.slice(VENUE.leng
 /** Minutes per point for each interval, as the CLOB's `fidelity` parameter. */
 const FIDELITY: Record<Interval, number> = { "1m": 1, "5m": 5, "1h": 60, "6h": 360, "1d": 1440 }
 const PAGE = 500
+const MAX_WINDOW_MS = 14 * 86_400_000
 
 export class PolymarketVenue implements Venue {
   readonly id = VENUE
@@ -57,7 +58,11 @@ export class PolymarketVenue implements Venue {
     trade: false,
   }
 
-  constructor(private readonly fetch: Fetch = globalThis.fetch) {}
+  private readonly fetch: Fetch
+
+  constructor(fetch: Fetch = globalThis.fetch) {
+    this.fetch = retrying(fetch)
+  }
 
   async search(query: string, opts?: SearchOptions) {
     const url = new URL(`${POLYMARKET.gamma}/public-search`)
@@ -90,7 +95,8 @@ export class PolymarketVenue implements Venue {
         bid: book.bids[0]?.price,
         ask: book.asks[0]?.price,
         mid: book.bids[0] && book.asks[0] ? round((book.bids[0].price + book.asks[0].price) / 2) : undefined,
-        last: book.last,
+        // The book's last_trade_price is not reliably this outcome's (it can be the complementary
+        // token's), so it is not reported as a quote.
         asOf: book.asOf,
         source: "polymarket:clob/books",
       }),
@@ -112,12 +118,20 @@ export class PolymarketVenue implements Venue {
   async history(id: string, range: Range, interval: Interval): Promise<Candle[]> {
     const url = new URL(`${POLYMARKET.clob}/prices-history`)
     url.searchParams.set("market", native(id))
-    url.searchParams.set("startTs", String(Math.floor(range.from.getTime() / 1000)))
-    url.searchParams.set("endTs", String(Math.floor(range.to.getTime() / 1000)))
+    // The CLOB rejects explicit windows longer than about 15 days, so longer ranges ask for the
+    // whole history at the requested spacing and keep the points inside the range.
+    const long = range.to.getTime() - range.from.getTime() > MAX_WINDOW_MS
+    if (long) url.searchParams.set("interval", "max")
+    else {
+      url.searchParams.set("startTs", String(Math.floor(range.from.getTime() / 1000)))
+      url.searchParams.set("endTs", String(Math.floor(range.to.getTime() / 1000)))
+    }
     url.searchParams.set("fidelity", String(FIDELITY[interval]))
     const body = await this.get<{ history: { t: number; p: number }[] }>(url)
+    const from = range.from.getTime() / 1000
+    const to = range.to.getTime() / 1000
     // The CLOB returns one price per point, not OHLC, so each candle is flat.
-    return body.history.map((point) => ({
+    return body.history.filter((point) => point.t >= from && point.t <= to).map((point) => ({
       time: new Date(point.t * 1000),
       open: point.p,
       high: point.p,
@@ -137,6 +151,7 @@ export class PolymarketVenue implements Venue {
       mark: row.current_price,
       valueUsd: row.current_value,
       unrealizedPnlUsd: row.unrealized_pnl,
+      status: row.redeemable || row.status.startsWith("REDEEMABLE") ? ("resolved" as const) : ("open" as const),
       asOf,
       source: "polymarket:data/positions",
     }))
@@ -193,7 +208,6 @@ export class PolymarketVenue implements Venue {
       // The CLOB lists both sides worst-first; the common type wants best-first.
       bids: levels(book.bids).sort((a, b) => b.price - a.price),
       asks: levels(book.asks).sort((a, b) => a.price - b.price),
-      last: book.last_trade_price ? Number(book.last_trade_price) : undefined,
       asOf: new Date(Number(book.timestamp)),
     }))
   }
@@ -338,12 +352,13 @@ interface ClobBook {
   asset_id: string
   bids: { price: string; size: string }[]
   asks: { price: string; size: string }[]
-  last_trade_price?: string
   timestamp: string
 }
 
 interface DataPosition {
   token_id: string
+  status: string
+  redeemable: boolean
   current_size: number
   avg_price: number
   current_price: number
@@ -358,4 +373,20 @@ interface DataTrade {
   price: number
   timestamp: number
   transaction_hash: string
+}
+
+/**
+ * Retries a request twice when the connection drops, Polymarket rate-limits (429) or a server
+ * fails (5xx), waiting 300 ms then 1 s. Other responses are returned as they are.
+ */
+function retrying(fetch: Fetch): Fetch {
+  const waits = [300, 1000]
+  return async (input, init) => {
+    for (const wait of waits) {
+      const response = await fetch(input, init).catch((cause: unknown) => cause as Error)
+      if (response instanceof Response && response.status !== 429 && response.status < 500) return response
+      await Bun.sleep(wait)
+    }
+    return fetch(input, init)
+  }
 }

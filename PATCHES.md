@@ -36,6 +36,30 @@ The trading plugin (`trading/plugin`) removes `plan`, `explore` and `general`, h
 | `packages/cli/package.json` | Binary `aryabhata` (was `opencode`, `opencode2`) | Our command name |
 | `packages/cli/src/commands/commands.ts` | Root command name and description | Branding |
 
+## Commands and widgets (step 3)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/tui/package.json` | Depend on `@aryabhata/tui` | The TUI loads our plugin |
+| `packages/tui/src/plugin/builtins.ts` | Register the trading TUI plugin | Slash commands (`/search`, `/market`, `/chart`, `/book`, `/portfolio`, `/account`, `/alias`) and the market side panel |
+
+Everything else in step 3 uses opencode's plugin APIs from `trading/`: the server plugin registers an RPC
+(`aryabhata.trading`) and agent tools; the TUI plugin registers slash commands, a `session.panel` widget, and
+adds each result to the chat as a synthetic message.
+
+## Look and branding
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/tui/src/theme/assets/v2/aryabhata.json`, `theme/index.ts`, `context/theme.tsx` | New warm-neutral theme, registered and used by default | Calm research-desk look |
+| `packages/plugin/src/tui/context.ts`, `packages/tui/src/component/session-frame.tsx` | New `session.rail` slot on the left of the session, hidden below 130 columns | The trader's book beside the chat |
+| `packages/tui/src/component/prompt/autocomplete.tsx` | Slash completion lists `suggested` commands first | Trading commands lead the list |
+| `packages/tui/src/logo.ts`, `routes/home.tsx` | Aryabhata logo; trading example prompts | Branding |
+| `packages/core/src/plugin/internal.ts` | `SkillPlugin` removed | Its skills are opencode's help and opencode issue reporter |
+| User-facing strings in `packages/cli/src` and `packages/tui/src` | "OpenCode" → "Aryabhata" where it names the app (not opencode's Console/Zen/Go services) | Branding |
+
+Planned: the TUI crash screen still offers to file an issue on upstream opencode's GitHub.
+
 ## Upstream tests adjusted
 
 | File | Change | Why |
@@ -49,6 +73,9 @@ The trading plugin (`trading/plugin`) removes `plan`, `explore` and `general`, h
 | `packages/cli/test/acp/subprocess.ts` | ACP subprocess tests re-enable `build` and `general` through config | These engine tests drive the coding agents |
 | `packages/cli/test/upgrade.test.ts` | Skipped | Upgrades disabled |
 | `packages/cli/src/server-process.ts` | Port-conflict hint says `aryabhata service set port` | Command name |
+| `packages/tui/test/fixture/app.ts`, `packages/tui/test/session-wheel-focus.test.tsx` | Config disables `aryabhata.trading` | Engine UI tests run without the trading plugin's rail and RPC; `trading/tui` tests cover it |
+| `packages/tui/test/{app-lifecycle,cli/tui/dialog-mcp,cli/tui/dialog-select,cli/tui/theme-mode,component/dialog-update,context/theme}.test.tsx` | Expect the Aryabhata name and default theme | Branding |
+| `packages/cli/test/{updater-install,pair-remote-consent,mini,acp/session,acp/error}.test.ts` | Expect the Aryabhata name | Branding |
 
 Our own tests: `packages/core/test/aryabhata-agents.test.ts`, `packages/core/test/aryabhata-fork.test.ts`,
 `packages/cli/src/services/aryabhata-updater.test.ts`.

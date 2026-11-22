@@ -57,6 +57,17 @@ describe("polymarket mapping", () => {
   })
 })
 
+describe("polymarket history", () => {
+  test("a range longer than the CLOB's window still returns points, all inside the range", async () => {
+    const [first] = await venue.search("fed rate", { limit: 1 })
+    const to = new Date("2026-11-22T00:00:00Z")
+    const from = new Date(to.getTime() - 30 * 86_400_000)
+    const candles = await venue.history(first!.id, { from, to }, "6h")
+    expect(candles.length).toBeGreaterThan(0)
+    expect(candles.every((c) => c.time >= from && c.time <= to)).toBe(true)
+  })
+})
+
 describe("polymarket positions", () => {
   test("positions reconcile with Polymarket's own portfolio value", async () => {
     const positions = await venue.positions(account)

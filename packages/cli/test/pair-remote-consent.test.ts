@@ -1,3 +1,4 @@
+// aryabhata: the app name in CLI text is Aryabhata.
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
 import { afterEach, beforeEach, expect, test } from "bun:test"
@@ -110,7 +111,7 @@ test("pair --remote without a terminal fails before enabling anything, and help 
   expect(pair.exitCode).toBe(1)
   expect(pair.output).toBe(
     [
-      "This will expose your OpenCode server to the internet.",
+      "This will expose your Aryabhata server to the internet.",
       "Traffic is end-to-end encrypted, and access requires your server password.",
       "To pair locally instead, run `opencode pair` without the --remote flag.",
       "Run interactively or pass --yes to continue.",

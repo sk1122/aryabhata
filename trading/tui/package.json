@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@aryabhata/tui",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TUI half of the trading plugin: slash commands and market widgets",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./widgets": "./src/widgets.tsx"
+  },
+  "scripts": {
+    "test": "bun test --timeout 30000",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aryabhata/functions": "workspace:*",
+    "@aryabhata/plugin": "workspace:*",
+    "@opencode/plugin": "workspace:*",
+    "@opencode/theme": "workspace:*",
+    "@opentui/core": "catalog:",
+    "@opentui/solid": "catalog:",
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.4.3",
+    "typescript": "6.0.2"
+  }
+}

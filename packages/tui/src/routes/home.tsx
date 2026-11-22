@@ -18,7 +18,8 @@ import { FadeInText } from "../component/fade-in-text"
 
 let once = false
 const placeholder = {
-  normal: ["Fix a TODO in the codebase", "What is the tech stack of this project?", "Fix broken tests"],
+  // aryabhata: trading examples instead of coding ones.
+  normal: ["/search fed rate cut", "What moved in my portfolio today?", "Which markets price the next CPI print?"],
   shell: ["ls -la", "git status", "pwd"],
 }
 

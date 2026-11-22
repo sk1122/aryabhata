@@ -1,3 +1,4 @@
+// aryabhata: engine UI tests run without the trading plugin.
 import { expect, test } from "bun:test"
 import { BoxRenderable, EmbeddedTerminalRenderable, type Renderable, ScrollBoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
@@ -79,7 +80,7 @@ test
       app: { name: "test", version: "test", channel: "test" },
       server: { endpoint: { url: server.url.toString() } },
       config: {
-        get: async () => ({ animations: false, tabs: { mode: "off" } }),
+        get: async () => ({ animations: false, tabs: { mode: "off" }, plugins: ["-aryabhata.trading"] }),
         update: async () => ({}),
       },
       packages: { prepare: async () => ({ directory: "" }) },

@@ -1,3 +1,4 @@
+// aryabhata: the app name in CLI text is Aryabhata.
 import { describe, expect, test } from "bun:test"
 import { ACPError } from "../../src/acp/error"
 import { delivered, rpcError, startSession, textDelta, type Wire } from "./wire-fixture"
@@ -33,7 +34,7 @@ describe("acp error boundary over the wire", () => {
       })
       const unavailable = {
         code: -32603,
-        message: "Internal error: OpenCode server is unavailable",
+        message: "Internal error: Aryabhata server is unavailable",
         data: { errorName: "ServerUnavailable" },
       }
 

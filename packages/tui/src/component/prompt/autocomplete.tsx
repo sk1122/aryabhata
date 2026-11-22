@@ -510,7 +510,16 @@ export function Autocomplete(props: {
       })
     }
 
-    results.sort((a, b) => a.display.localeCompare(b.display))
+    // aryabhata: commands a plugin marks `suggested` (the trading commands) list before the rest.
+    const promoted = new Set(
+      keymapCommands().flatMap((command) => {
+        const suggested = typeof command.suggested === "function" ? command.suggested() : command.suggested
+        return suggested && command.slash ? [`/${command.slash.name}`] : []
+      }),
+    )
+    results.sort(
+      (a, b) => Number(!promoted.has(a.display)) - Number(!promoted.has(b.display)) || a.display.localeCompare(b.display),
+    )
 
     const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
     if (!max) return results

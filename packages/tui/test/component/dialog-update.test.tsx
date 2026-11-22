@@ -1,3 +1,4 @@
+// aryabhata: the app name in update text is Aryabhata.
 /** @jsxImportSource @opentui/solid */
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
@@ -48,8 +49,8 @@ test("installation progress replaces checking while the update job is still pend
     setState({ type: "installing", version: "2.0.0" })
     await app.waitForFrame(
       (frame) =>
-        frame.includes("Updating OpenCode") &&
-        frame.includes("Installing OpenCode 2.0.0") &&
+        frame.includes("Updating Aryabhata") &&
+        frame.includes("Installing Aryabhata 2.0.0") &&
         !frame.includes("Checking"),
     )
     expect(app.captureCharFrame()).not.toContain("Skip")

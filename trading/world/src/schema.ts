@@ -88,6 +88,7 @@ create table if not exists position (
   mark real,
   value_usd real,
   unrealized_pnl_usd real,
+  status text,
   as_of integer not null,
   source text not null,
   fetched_at integer not null
@@ -134,5 +135,11 @@ create table if not exists ticker (
 create table if not exists alias (
   alias text primary key,
   target text not null
+);
+
+create table if not exists focus (
+  session_id text primary key,
+  instrument_id text not null,
+  updated_at integer not null
 );
 `

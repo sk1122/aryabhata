@@ -27,13 +27,17 @@ export function recordedFetch(file: string): Fetch {
 }
 
 function recordingFetch(file: string): Fetch {
-  const recorded: Recording = {}
+  // Merge into what is already recorded, so recording one test keeps the others' responses.
+  let recorded: Recording | undefined
   return async (input, init) => {
+    recorded ??= await Bun.file(file)
+      .json()
+      .catch(() => ({}))
     const key = await requestKey(input, init)
     const response = await fetch(toRequest(input, init))
     const body = await response.text()
-    recorded[key] = { status: response.status, body }
-    await Bun.write(file, JSON.stringify(sortKeys(recorded), null, 2) + "\n")
+    recorded![key] = { status: response.status, body }
+    await Bun.write(file, JSON.stringify(sortKeys(recorded!), null, 2) + "\n")
     return new Response(body, { status: response.status, headers: response.headers })
   }
 }

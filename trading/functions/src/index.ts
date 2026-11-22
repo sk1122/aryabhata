@@ -1,2 +1,5 @@
 export * from "./fn"
-export * from "./command"
+export * from "./functions"
+export * from "./format"
+export { blockArea, brailleArea, brailleChart, downsample, fill, timeTicks } from "./math"
+export { runCommand } from "./run"

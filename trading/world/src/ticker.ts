@@ -14,7 +14,6 @@ const STOPWORDS = new Set(
   ),
 )
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
-const WORD_LIMIT = 6
 
 export function tickerBase(title: string, endDate?: string | Date) {
   const words = title
@@ -23,10 +22,23 @@ export function tickerBase(title: string, endDate?: string | Date) {
     .split(/\s+/)
     .filter((word) => word && !STOPWORDS.has(word) && !/^(19|20)\d\d$/.test(word))
     .slice(0, 3)
-    .map((word) => word.slice(0, WORD_LIMIT))
-  const date = endDate ? new Date(endDate) : undefined
+    .map(abbreviate)
+  // Venues often end a market at midnight of the next day (Dec 31 ends 2027-01-01T05:00Z),
+  // so the month is taken half a day before the end.
+  const date = endDate ? new Date(new Date(endDate).getTime() - 12 * 3_600_000) : undefined
   const when = date && !Number.isNaN(date.getTime()) ? `${MONTHS[date.getUTCMonth()]}${String(date.getUTCFullYear()).slice(2)}` : undefined
   return [...(words.length ? words : ["MKT"]), ...(when ? [when] : [])].join("-")
+}
+
+/** Long words keep their first letter and following consonants: COUNTER → CNTR, TOMORROW → TMRW. */
+function abbreviate(word: string) {
+  if (word.length <= 5 || /\d/.test(word)) return word.slice(0, 6)
+  const consonants = word
+    .slice(1)
+    .replace(/[AEIOUY]/g, "")
+    .replace(/(.)\1+/g, "$1")
+  const short = word[0] + consonants.slice(0, 3)
+  return short.length >= 3 ? short : word.slice(0, 4)
 }
 
 /**

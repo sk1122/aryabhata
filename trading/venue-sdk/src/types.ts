@@ -87,6 +87,8 @@ export interface Position extends Sourced {
   mark?: number
   valueUsd?: number
   unrealizedPnlUsd?: number
+  /** "resolved" once the market has settled (won, lost or redeemable); otherwise open. */
+  status?: "open" | "resolved"
 }
 
 export interface Fill extends Sourced {

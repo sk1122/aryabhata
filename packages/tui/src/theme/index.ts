@@ -8,6 +8,8 @@ import {
 import { resolveThemeColors } from "./resolve"
 import { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
 import opencode from "./assets/v2/opencode.json" with { type: "json" }
+// aryabhata: the harness's own warm-neutral theme, used by default.
+import aryabhata from "./assets/v2/aryabhata.json" with { type: "json" }
 import opencode2 from "./assets/v2/opencode2.json" with { type: "json" }
 
 export { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
@@ -22,6 +24,13 @@ let opencodeTheme: (ThemeDocument & {
   readonly light: ModeDefinition
   readonly dark: ModeDefinition
 }) | undefined
+
+let aryabhataTheme: ThemeDocument | undefined
+
+export function getAryabhataTheme() {
+  aryabhataTheme ??= parseThemeDocument(aryabhata, "aryabhata")
+  return aryabhataTheme
+}
 
 export function getOpenCodeTheme() {
   if (opencodeTheme) return opencodeTheme
@@ -44,11 +53,12 @@ function listThemes(): Record<string, ThemeDocumentSource> {
   const themes: Record<string, ThemeDocumentSource> = {
     ...DEFAULT_THEMES,
     opencode: getOpenCodeTheme(),
+    aryabhata: getAryabhataTheme(),
     ...customThemes,
   }
   return {
     ...themes,
-    system: systemTheme ?? themes.system ?? themes.opencode,
+    system: systemTheme ?? themes.system ?? themes.aryabhata,
   }
 }
 

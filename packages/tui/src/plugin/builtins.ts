@@ -13,6 +13,8 @@ import Storybook from "../feature-plugins/system/storybook"
 import Stats from "../feature-plugins/system/stats"
 import Latex from "@opencode/latex/plugin"
 import Merman from "@opencode/merman/plugin"
+// aryabhata: trading slash commands and market widgets.
+import Trading from "@aryabhata/tui"
 
 export const builtins = [
   HomeFooter,
@@ -28,6 +30,7 @@ export const builtins = [
   Stats,
   Merman,
   Latex,
+  Trading,
   // The storybook is a development tool; keep its route and palette commands out of
   // normal launches and register it only for OPENCODE_STORY runs.
   ...(process.env.OPENCODE_STORY ? [Storybook] : []),

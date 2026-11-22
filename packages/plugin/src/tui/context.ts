@@ -197,6 +197,8 @@ export interface SlotMap {
   readonly "prompt.footer.file": PromptFooterInput
   readonly "session.composer.top": { readonly sessionID: string }
   readonly "session.panel": PanelInput
+  /** aryabhata: a slim rail on the left of the session, beside the transcript. Hidden in narrow terminals. */
+  readonly "session.rail": { readonly sessionID: string; readonly width: number }
   readonly "sidebar.content": { readonly sessionID: string }
   readonly "sidebar.footer": { readonly sessionID: string }
 }

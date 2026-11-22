@@ -14,6 +14,8 @@ export interface AgentDef {
   name: string
   description: string
   mode: "primary" | "subagent"
+  /** Hex colour for the agent's name and prompt bar, matching the aryabhata theme. */
+  color: string
   system: string
   /** Applied in order after a leading deny-all, so anything not listed is unavailable. */
   allow: Rule[]
@@ -24,6 +26,9 @@ const allow = (action: string, resource = "*"): Rule => ({ action, resource, eff
 /** Large tool results are saved under the data folder; agents may read them back. */
 export const TOOL_OUTPUT = "*/aryabhata/tool-output/*"
 const toolOutput = [allow("external_directory", TOOL_OUTPUT), allow("read", TOOL_OUTPUT)]
+
+/** Market tools registered by the trading plugin; read-only, served from the world store. */
+export const MARKET_TOOLS = ["market_search", "market_details", "market_chart", "market_book", "portfolio"] as const
 
 /** Kept from the engine defaults: reading secrets files always asks. */
 const SECRETS: Rule[] = [
@@ -45,6 +50,7 @@ export const AGENTS: readonly AgentDef[] = [
     name: "Desk",
     description: "The trader's desk assistant. Understands markets and the trader's book, helps form and test views.",
     mode: "primary",
+    color: "#5fae9f",
     system: desk,
     allow: [
       allow("question"),
@@ -54,6 +60,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("skill"),
       allow("subagent", "researcher"),
       allow("subagent", "analyst"),
+      ...MARKET_TOOLS.map((tool) => allow(tool)),
       ...toolOutput,
     ],
   },
@@ -63,8 +70,9 @@ export const AGENTS: readonly AgentDef[] = [
     description:
       "Researches one question by reading sources and extracting dated quotes as evidence. Use for news, filings, posts and anything on the web. Cannot run code.",
     mode: "subagent",
+    color: "#c9955a",
     system: researcher,
-    allow: [allow("webfetch"), allow("websearch"), allow("read"), ...toolOutput],
+    allow: [allow("webfetch"), allow("websearch"), allow("read"), allow("market_search"), allow("market_details"), ...toolOutput],
   },
   {
     id: "analyst",
@@ -72,6 +80,7 @@ export const AGENTS: readonly AgentDef[] = [
     description:
       "Answers quantitative questions by writing and running Python (pandas, numpy, scipy, statsmodels) in the analysis environment. Cannot browse the web.",
     mode: "subagent",
+    color: "#9b87c9",
     system: analyst,
     allow: [
       allow("shell"),

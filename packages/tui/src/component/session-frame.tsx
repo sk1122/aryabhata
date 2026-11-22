@@ -25,6 +25,11 @@ import { PaneResizeHandle } from "../ui/pane-resize-handle"
 import { useToast } from "../ui/toast"
 import { TerminalPane } from "./terminal-pane"
 import { PanelHost } from "./panel-host"
+import { Slot } from "../plugin/render"
+
+// aryabhata: the left rail's width, and the frame width below which it hides.
+const RAIL_WIDTH = 30
+const RAIL_MIN_TERMINAL = 130
 
 export function SessionFrame(props: { sessionID: string; verticalTabsWidth: number }) {
   const sessions = useSessionTerminals()
@@ -269,6 +274,12 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       onMouseDragEnd={finishPaneResize}
       onMouseUp={finishPaneResize}
     >
+      {/* aryabhata: the left rail (the trader's book), shown when the terminal has room for it. */}
+      <Show when={!fullscreen() && panels.width() >= RAIL_MIN_TERMINAL}>
+        <box id="session-rail" width={RAIL_WIDTH} flexShrink={0} height="100%">
+          <Slot path="session.rail" input={{ sessionID: props.sessionID, width: RAIL_WIDTH }} />
+        </box>
+      </Show>
       <box
         id="session-pane"
         ref={(value: BoxRenderable) => (sessionNode = value)}

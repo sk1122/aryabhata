@@ -762,6 +762,7 @@
       "name": "@opencode/tui",
       "version": "2.3.2",
       "dependencies": {
+        "@aryabhata/tui": "workspace:*",
         "@opencode/client": "workspace:*",
         "@opencode/core": "workspace:*",
         "@opencode/latex": "workspace:*",
@@ -1036,8 +1037,13 @@
       "version": "0.0.0",
       "dependencies": {
         "@aryabhata/agents": "workspace:*",
+        "@aryabhata/functions": "workspace:*",
+        "@aryabhata/venue-polymarket": "workspace:*",
+        "@aryabhata/world": "workspace:*",
+        "@opencode/ai": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/schema": "workspace:*",
+        "@opencode/util": "workspace:*",
         "effect": "catalog:",
       },
       "devDependencies": {
@@ -1051,6 +1057,24 @@
       "version": "0.0.0",
       "bin": {
         "aryabhata-signer": "./src/main.ts",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "1.0.9",
+        "@types/bun": "1.4.3",
+        "typescript": "6.0.2",
+      },
+    },
+    "trading/tui": {
+      "name": "@aryabhata/tui",
+      "version": "0.0.0",
+      "dependencies": {
+        "@aryabhata/functions": "workspace:*",
+        "@aryabhata/plugin": "workspace:*",
+        "@opencode/plugin": "workspace:*",
+        "@opencode/theme": "workspace:*",
+        "@opentui/core": "catalog:",
+        "@opentui/solid": "catalog:",
+        "solid-js": "catalog:",
       },
       "devDependencies": {
         "@tsconfig/bun": "1.0.9",
@@ -1250,6 +1274,8 @@
     "@aryabhata/plugin": ["@aryabhata/plugin@workspace:trading/plugin"],
 
     "@aryabhata/signer": ["@aryabhata/signer@workspace:trading/signer"],
+
+    "@aryabhata/tui": ["@aryabhata/tui@workspace:trading/tui"],
 
     "@aryabhata/venue-polymarket": ["@aryabhata/venue-polymarket@workspace:trading/venue-polymarket"],
 
