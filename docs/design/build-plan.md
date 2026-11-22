@@ -254,8 +254,11 @@ Fill the new tables while the trader and the agents work. Give the TUI one call 
    ```
    `via` is `"trader"` for the RPC `run` when `quiet` is not true. `via` is `"desk"` for tools.
    Do not write a row for a quiet RPC call.
-2. **Evidence.** In `evidence_add`, set `sessionID: context.sessionID` and
-   `branchId: world.research.branchForSession(context.sessionID)?.id`.
+2. **Evidence and subagent chats.** The route hook records every subagent chat's parent in a
+   `chat_child` table (`linkChild`, `chatOf`). Anything a subagent files or touches belongs to the
+   chat that started it: `evidence_add` sets `sessionID: world.research.chatOf(context.sessionID)` and
+   `branchId: world.research.branchForSession(context.sessionID)?.id`; chat markets, drafts and desk
+   forecasts use `chatOf` too.
 3. **New tool `desk_forecast`.**
    ```ts
    input: Schema.Struct({ ticker: Ticker, probability: Schema.Number, rationale: Schema.String })
@@ -290,12 +293,15 @@ Fill the new tables while the trader and the agents work. Give the TUI one call 
     `ctx.experimental.generate.text` one time. The prompt asks for JSON
     `{ cases: [{ case, resolves }], clause }`. Decode the text with `Schema.decodeUnknownOption`
     and `Schema.UnknownFromJsonString`. If `verbatim(rules, clause)` is false, store `clause: null`.
-    Do not wait for this call in a read: the read returns without cases and the TUI shows them
-    after the `changed` event.
+    The prompt names the market's question, because markets in a group share their rules.
+    Cases are worked out when an agent or the trader first touches a market, and again when its rules
+    fingerprint changes; one call per market at a time. Do not wait for this call in a read: the read
+    returns without cases and the TUI shows them after the `changed` event.
 11. **Briefing and starters.** Add `briefing(study, since)` and `starters()` in `trading/plugin/src/home.ts`.
     `briefing` collects markets with a move of 2 points or more since `since`, and evidence filed
     since `since`. Then it calls `generate.text` one time for a 3-line paragraph. `starters` takes
-    the 3 markets with the largest 24-hour move and calls `generate.text` one time for 3 questions.
+    the 3 markets with the largest 24-hour move from the venue (`World.movers()`, which reads Polymarket's
+    busiest events and their `oneDayPriceChange`) and calls `generate.text` one time for 3 questions.
     Keep each result in memory until a new quote or evidence row arrives.
 12. **Limit sweep.** In the plugin scope, start one fiber:
     ```ts
@@ -317,14 +323,14 @@ Add these methods. Each output is plain JSON.
 ```ts
 /** One tab of the right panel. Scope is a chat, a thesis or the whole study. */
 tab: {
-  input: { scope: { sessionID: string } | { thesisID: string } | { study: true };
+  input: { scope: { sessionID: string } | { sessionIDs: string[] } | { thesisID: string };   // a study is its chats' ids, which the TUI knows
            tab: "markets" | "theses" | "routes" | "evidence" | "map";
            query?: string; filter?: string; open?: string }   // open = one market, route or item
   output: Unknown                                              // typed per tab in trading/functions/src/panel.ts
 }
 /** A page in the left column. */
 page: {
-  input: { page: "home" | "thesis" | "holdings" | "record" | "live"; id?: string; account?: "paper" | "live" }
+  input: { page: "home" | "thesis" | "holdings" | "record"; id?: string; sessionIDs?: string[]; since?: number }   // "live" comes in Phase 6
   output: Unknown                                              // typed per page in trading/functions/src/pages.ts
 }
 /** The account figure in the top line, and whether the new panel is on. */
@@ -336,8 +342,10 @@ Add one RPC event: `changed: { sessionID?: string; kind: "markets" | "theses" | 
 Publish it after each write that changes what a tab shows. The TUI refreshes the tab on the event and
 stops polling.
 
-`header.panel` is `Flag.enabled("trading_panel")`. The server reads the flag, because TUI code must
-not import Core.
+`header.panel` is `Flag.enabled("trading_panel")`. Core registers the plugin as
+`makeTradingPlugin({ panel: Flag.Service.use((flags) => flags.enabled("trading_panel")) })`, so the
+trading plugin reads the flag without importing Core, and the TUI gets it from `header`. The flag key
+is added in this phase.
 
 ### End-to-end check
 
@@ -374,10 +382,7 @@ behaviour. Keep the old rail when the flag is off.
 
 ### Engine changes (record each in `PATCHES.md`)
 
-1. Add the flag in `packages/schema/src/config/flag.ts`:
-   ```ts
-   trading_panel: "Show the trading panel (Markets, Theses, Routes, Evidence, Map) instead of the rail.",
-   ```
+1. (Done in Phase 1.) The flag `trading_panel` in `packages/schema/src/config/flag.ts`.
 2. Add a slot `home.panel` to the home route, with the same input as `session.panel` but no `sessionID`.
    Put it in the home layout at the same width rules as the session panel.
 3. Add a slot `session.header.right`, which shows text at the right end of the session top line.
@@ -398,7 +403,7 @@ Do not make other engine changes in this phase.
    `panel/evidence.tsx`, `panel/map.tsx`. In Phase 2, each file shows only the empty line of its tab
    (screen 13). Phase 3 fills them.
 3. Scope rule: in a chat, scope is `{ sessionID }`. On a thesis page, scope is `{ thesisID }`. On home,
-   scope is `{ study: true }`.
+   scope is `{ sessionIDs }`, the ids of the study's chats.
 4. Fill `session.header.right` and `home.header.right` with `paper $10,007.69 +$7.69` from RPC `header`.
    A click opens the Portfolio page (Phase 4). Add the command `Portfolio` to the `ctrl+p` list, and the
    slash command `/portfolio`.

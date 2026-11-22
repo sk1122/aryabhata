@@ -161,6 +161,16 @@ export class World {
     return found.map((instrument) => this.listed(instrument))
   }
 
+  /** Markets that moved most in the last day, across venues that can say, largest move first. */
+  async movers(limit = 3) {
+    const found = (await Promise.all([...this.venues.values()].map((v) => v.movers?.(limit) ?? Promise.resolve([])))).flat()
+    this.storeInstruments(found.map((m) => m.instrument))
+    return found
+      .sort((a, b) => Math.abs(b.change24h) - Math.abs(a.change24h))
+      .slice(0, limit)
+      .map((m) => ({ instrument: this.listed(m.instrument), change24h: m.change24h }))
+  }
+
   /** Searches only what is already stored: names and tickers, every word must match. */
   find(query: string, limit = 20) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean)

@@ -30,5 +30,5 @@ export async function runCommand(
     )
   const output = await fn.run({ instrumentId, args: named ? words.slice(1) : words, sessionID: command.sessionID }, world)
   if (instrumentId && command.sessionID) world.setFocus(command.sessionID, instrumentId)
-  return { ...output, fn: fn.name, focus: instrumentId }
+  return { ...output, fn: fn.name, focus: instrumentId, named: named !== undefined }
 }

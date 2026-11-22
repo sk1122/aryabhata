@@ -5,7 +5,7 @@ import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { TradingPlugin } from "@aryabhata/plugin"
+import { makeTradingPlugin } from "@aryabhata/plugin"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -62,7 +62,11 @@ const tradingHost = (agent: Agent.Interface) =>
         }),
       reload: () => Effect.die("unused tool.reload"),
       list: () => Effect.die("unused tool.list"),
-      hook: () => Effect.die("unused tool.hook"),
+      hook: ((name: string) =>
+        Effect.sync(() => {
+          registered.hooks.push(`tool.${name}`)
+          return { dispose: Effect.void }
+        })) as never,
     } as never,
     session: {
       hook: ((name: string) =>
@@ -77,7 +81,7 @@ const load = Effect.gen(function* () {
   const agent = yield* Agent.Service
   // Same order as the built-in plugin list: the engine's agents first, then ours.
   yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agent) }))
-  yield* TradingPlugin.effect(tradingHost(agent)).pipe(Effect.provideService(Global.Service, Global.Service.of(global)))
+  yield* makeTradingPlugin({ panel: Effect.succeed(false) }).effect(tradingHost(agent)).pipe(Effect.provideService(Global.Service, Global.Service.of(global)))
   return agent
 })
 
@@ -89,7 +93,7 @@ describe("aryabhata agents", () => {
     Effect.gen(function* () {
       const agent = yield* load
       const ids = (yield* agent.list()).map((item) => String(item.id)).sort()
-      expect(ids).toEqual(["analyst", "build", "compaction", "desk", "researcher", "summary", "title"])
+      expect(ids).toEqual(["analyst", "build", "compaction", "desk", "researcher", "skeptic", "summary", "title"])
       expect((yield* agent.get(Agent.ID.make("build")))?.hidden).toBe(true)
     }),
   )
@@ -112,6 +116,7 @@ describe("aryabhata agents", () => {
       expect(effect(desk, "webfetch")).toBe("allow")
       expect(effect(desk, "subagent", "researcher")).toBe("allow")
       expect(effect(desk, "subagent", "analyst")).toBe("allow")
+      expect(effect(desk, "subagent", "skeptic")).toBe("allow")
       expect(effect(desk, "subagent", "general")).toBe("deny")
     }),
   )
@@ -123,6 +128,17 @@ describe("aryabhata agents", () => {
       expect(effect(researcher, "webfetch")).toBe("allow")
       expect(effect(researcher, "websearch")).toBe("allow")
       for (const action of ["shell", "edit", "write", "patch", "subagent"]) expect(effect(researcher, action)).toBe("deny")
+    }),
+  )
+
+  it.effect("skeptic reads the web and explores routes but cannot run code, trade or save theses", () =>
+    Effect.gen(function* () {
+      const skeptic = yield* agent("skeptic")
+      expect(skeptic?.mode).toBe("subagent")
+      for (const action of ["webfetch", "websearch", "explore_open", "explore_settle", "explore_if", "evidence_add"])
+        expect(effect(skeptic, action)).toBe("allow")
+      for (const action of ["shell", "edit", "write", "subagent", "paper_order", "thesis_save", "desk_forecast"])
+        expect(effect(skeptic, action)).toBe("deny")
     }),
   )
 
@@ -168,8 +184,10 @@ describe("aryabhata market tools and commands", () => {
       const analyst = yield* agent("analyst")
       const names = registered.tools.map((tool) => tool.name).sort()
       expect(names).toEqual([
+        "desk_forecast",
         "evidence_add",
         "evidence_list",
+        "explore_if",
         "explore_open",
         "explore_read",
         "explore_settle",
@@ -187,12 +205,15 @@ describe("aryabhata market tools and commands", () => {
         "paper_order",
         "portfolio",
         "risk_read",
+        "thesis_draft",
         "thesis_get",
         "thesis_save",
         "track_record",
       ])
-      // No agent can record a forecast: there is no such tool, and none is granted.
-      expect(names.some((name) => name.includes("forecast"))).toBe(false)
+      // The trader's forecasts are theirs: the only forecast tool records the desk's own, and only the desk has it.
+      expect(names.filter((name) => name.includes("forecast"))).toEqual(["desk_forecast"])
+      expect(effect(researcher, "desk_forecast")).toBe("deny")
+      expect(effect(analyst, "desk_forecast")).toBe("deny")
       for (const name of names) expect(effect(desk, name)).toBe("allow")
       expect(effect(researcher, "market_search")).toBe("allow")
       expect(effect(researcher, "evidence_add")).toBe("allow")

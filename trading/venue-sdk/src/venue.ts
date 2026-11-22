@@ -55,6 +55,8 @@ export interface Venue {
   positions(account: Account): Promise<Position[]>
   fills(account: Account, since?: Date): Promise<Fill[]>
   resolution(instrumentId: string): Promise<Resolution | null>
+  /** Open markets that moved most in the last day, largest move first: each market's first outcome and its change. Optional. */
+  movers?(limit: number): Promise<{ instrument: Instrument; change24h: number }[]>
 }
 
 export class UnsupportedError extends Error {

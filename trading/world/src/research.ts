@@ -326,6 +326,21 @@ export class Research {
       })
   }
 
+  // ----- subagent chats -----
+
+  /** Records that a chat started a subagent chat. */
+  linkChild(childSessionID: string, sessionID: string) {
+    this.db
+      .query("insert or ignore into chat_child (child_session_id, session_id, created_at) values (?, ?, ?)")
+      .run(childSessionID, this.chatOf(sessionID), this.now().getTime())
+  }
+
+  /** The trader's chat a session belongs to: itself, or the chat that started it when it is a subagent's. */
+  chatOf(sessionID: string): string {
+    const parent = this.db.query<{ session_id: string }, [string]>("select session_id from chat_child where child_session_id = ?").get(sessionID)
+    return parent?.session_id ?? sessionID
+  }
+
   // ----- the markets a chat touched -----
 
   /** Notes that a chat touched a market. The first touch keeps its price; later touches update the time. */

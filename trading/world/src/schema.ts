@@ -376,6 +376,13 @@ create table if not exists resolving_case (
   created_at integer not null
 );
 
+-- Which chat started each subagent chat, so what a subagent files belongs to the chat that asked.
+create table if not exists chat_child (
+  child_session_id text primary key,
+  session_id text not null,
+  created_at integer not null
+);
+
 -- What an agent did while exploring a route: one line per search, read or evidence item.
 create table if not exists branch_step (
   id integer primary key autoincrement,

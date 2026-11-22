@@ -297,14 +297,16 @@ export class Views {
     kill?: string
     status?: ThesisStatus
     markets?: string[]
+    /** The thesis document's body, Markdown. */
+    notes?: string
   }): Thesis {
     const id = this.unique("thesis", "id", slugify(input.title))
     const at = this.now().getTime()
     this.db
       .query(
-        "insert into thesis (id, title, statement, horizon, kill, status, notes, created_at, updated_at) values (?, ?, ?, ?, ?, ?, '', ?, ?)",
+        "insert into thesis (id, title, statement, horizon, kill, status, notes, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(id, input.title, input.statement, input.horizon ?? null, input.kill ?? null, input.status ?? "active", at, at)
+      .run(id, input.title, input.statement, input.horizon ?? null, input.kill ?? null, input.status ?? "active", input.notes ?? "", at, at)
     for (const target of input.markets ?? []) this.linkMarket(id, target)
     return this.write(id)
   }

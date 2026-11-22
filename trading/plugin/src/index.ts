@@ -1,29 +1,47 @@
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, orderLines, orderOutput, type Result, runCommand } from "@aryabhata/functions"
+import { defaultRegistry, FnError, orderLines, orderOutput, readPage, readTab, type Result, runCommand } from "@aryabhata/functions"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
 import { Global } from "@opencode/util/global"
-import { Effect, Schema, type Scope } from "effect"
+import { Effect, Schedule, Schema, Scope } from "effect"
+import { ensureCases, type Generate } from "./cases"
 import { contextBlock } from "./context"
+import { briefing, starters } from "./home"
 import { Definition } from "./rpc"
 
 export { Definition } from "./rpc"
 
+/** Tools whose calls, made by a subagent exploring a route, are logged as that route's steps. */
+const STEP_TOOLS: Record<string, "search" | "fetch" | "evidence"> = {
+  market_search: "search",
+  websearch: "search",
+  webfetch: "fetch",
+  evidence_add: "evidence",
+}
+
 /**
  * Built-in plugin that turns the engine into a trading harness. Registered in
  * packages/core/src/plugin/internal.ts right after the engine's own agent plugin.
- * - Agents: removes the coding agents and installs desk, researcher and analyst.
- * - RPC: the TUI's slash commands run functions here, against world.db.
- * - Tools: the same functions, callable by the agents.
+ * - Agents: removes the coding agents and installs desk, researcher, analyst and skeptic.
+ * - RPC: the TUI's slash commands, tabs and pages read here, against world.db.
+ * - Tools: the same functions, callable by the agents, and the desk's bookkeeping.
+ * - Hooks: routes are tied to the subagents exploring them, with a log of their steps.
+ *
+ * `panel` says whether the new right panel is on (the `trading_panel` flag). The engine passes it
+ * in, so this package never imports the engine's core.
  */
-export const TradingPlugin = define<Global.Service | Scope.Scope>({
+export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, never, R> }) {
+  return define<Global.Service | Scope.Scope | R>({
   id: "aryabhata.trading",
   effect: Effect.fn("TradingPlugin")(function* (ctx) {
     const global = yield* Global.Service
+    const scope = yield* Effect.scope
+    // Read once at start: flags come from the environment and config the server started with.
+    const panel = yield* options.panel
     yield* ctx.agent.transform((editor) => {
       for (const id of REMOVED_AGENTS) editor.remove(id)
       for (const id of HIDDEN_AGENTS) {
@@ -54,7 +72,10 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
       (opened) => Effect.sync(() => opened.close()),
     )
 
-    yield* ctx.rpc
+    const generate: Generate = (prompt) => ctx.experimental.generate.text({ prompt }).pipe(Effect.map((result) => result.text))
+    const json = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T
+
+    const registration = yield* ctx.rpc
       .register(Definition, {
         commands: () =>
           Effect.succeed(
@@ -80,6 +101,7 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
               const result = await runCommand(registry, world, input)
               // What the trader did reaches the agent through its context, not as chat messages.
               if (input.sessionID && !input.quiet) world.research.log(input.sessionID, { fn: result.fn, input: input.input, notice: result.notice })
+              if (input.sessionID && !input.quiet && result.named && result.focus) markChat(input.sessionID, result.focus, "trader")
               return JSON.parse(JSON.stringify(result)) as Result
             },
             catch: (cause) => cause,
@@ -88,8 +110,110 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
               cause instanceof FnError ? Effect.fail(context.error("invalid", cause.message, {})) : Effect.die(cause),
             ),
           ),
+        tab: (input) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.promise(() => readTab(world, { ...input, scope: { ...input.scope } as never }))
+            // Resolving cases are worked out once per market, after the first read that needs them; the
+            // tab shows the rules meanwhile and refreshes on the "cases" change.
+            if (input.tab === "markets" && input.open) yield* refreshCases(input.open).pipe(Effect.forkIn(scope))
+            return json(result)
+          }),
+        page: (input) =>
+          Effect.gen(function* () {
+            if (input.page !== "home") return json(yield* Effect.promise(() => readPage(world, { page: input.page as "thesis" | "holdings" | "record", id: input.id })))
+            const sessionIDs = [...(input.sessionIDs ?? [])]
+            const since = new Date(input.since ?? Date.now() - 24 * 60 * 60 * 1000)
+            const brief = yield* briefing(world, generate, sessionIDs, since).pipe(Effect.orElseSucceed(() => undefined))
+            const firstRun = sessionIDs.length === 0 && world.views.theses().length === 0
+            const questions = firstRun ? yield* starters(world, generate).pipe(Effect.orElseSucceed(() => [])) : []
+            return json({ page: "home" as const, briefing: brief, firstRun, starters: questions })
+          }),
+        header: () =>
+          Effect.gen(function* () {
+            const book = yield* Effect.promise(() => world.paper.book())
+            return { account: "paper" as const, equity: book.equity, pnl: book.pnl, panel }
+          }),
+        limit: (input, context) =>
+          Effect.try({ try: () => world.paper.cancel(input.id), catch: (cause) => cause }).pipe(
+            Effect.andThen(() => changed({ kind: "paper" })),
+            Effect.as({}),
+            Effect.catch((cause) => Effect.fail(context.error("invalid", cause instanceof Error ? cause.message : String(cause), {}))),
+          ),
       })
       .pipe(Effect.orDie)
+
+    /** Tells the TUI what changed, so it refreshes only that tab or page. */
+    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" }): Effect.Effect<void> =>
+      registration.events.emit("changed", data).pipe(Effect.ignore)
+
+    /** Records that a chat touched a market, with its Yes price the first time. */
+    const markChat = (sessionID: string, instrumentId: string, via: "trader" | "desk") => {
+      const eventId = world.storedTicker(instrumentId)?.eventId
+      if (!eventId) return
+      const chat = world.research.chatOf(sessionID)
+      const quote = world.storedQuote(instrumentId)
+      world.research.markChat(chat, eventId, via, quote?.mid ?? quote?.last)
+      Effect.runFork(changed({ sessionID: chat, kind: "markets" }))
+      // Resolving cases are worked out when an agent or the trader first looks at a market, and again when its rules change.
+      Effect.runFork(refreshCases(eventId))
+    }
+
+    /** Works out a market's resolving cases unless they match its current rules; one call per market at a time. */
+    const working = new Set<string>()
+    const refreshCases = (eventId: string) =>
+      working.has(eventId)
+        ? Effect.void
+        : Effect.sync(() => working.add(eventId)).pipe(
+            Effect.andThen(() => {
+              const before = world.research.cases(eventId)?.createdAt.getTime()
+              return ensureCases(world, generate, eventId).pipe(
+                Effect.andThen((after) => (after && after.createdAt.getTime() !== before ? changed({ kind: "cases" }) : Effect.void)),
+              )
+            }),
+            Effect.ignore,
+            Effect.ensuring(Effect.sync(() => working.delete(eventId))),
+          )
+
+    // Resting paper limit orders fill when the book reaches them: checked every 30 seconds while the
+    // server runs, so a fill can lag the real cross by up to that long.
+    yield* Effect.promise(() => world.paper.sweep().catch(() => 0)).pipe(
+      Effect.tap((filled) => (filled > 0 ? changed({ kind: "paper" }) : Effect.void)),
+      Effect.repeat(Schedule.spaced("30 seconds")),
+      Effect.forkIn(scope),
+    )
+
+    // A route explored by a subagent: tie the route to the child chat when the subagent starts, and
+    // log what the child searches and reads as the route's steps.
+    yield* ctx.tool.hook("execute.after", (event) =>
+      Effect.sync(() => {
+        if (event.status !== "completed") return
+        if (event.tool === "subagent") {
+          const input = event.input as { description?: string; agent?: string; sessionID?: string }
+          const routeId = routeOf(input.description ?? "")
+          const output = event.result.output as { sessionID?: string } | undefined
+          if (output?.sessionID) world.research.linkChild(output.sessionID, event.sessionID)
+          if (routeId === undefined || !output?.sessionID || input.sessionID) return
+          world.research.linkSubagent(routeId, output.sessionID, input.agent ?? "researcher")
+          Effect.runFork(changed({ sessionID: event.sessionID, kind: "routes" }))
+          return
+        }
+        const kind = STEP_TOOLS[event.tool]
+        const branch = kind ? world.research.branchForSession(event.sessionID) : undefined
+        if (!kind || !branch) return
+        world.research.addStep(branch.id, kind, stepText(event.tool, event.input))
+        Effect.runFork(changed({ sessionID: branch.sessionID, kind: "routes" }))
+      }).pipe(Effect.ignore),
+    )
+
+    // When a subagent's chat goes idle, the route it was exploring is explored, unless it settled it itself.
+    yield* ctx.session.hook("experimental.idle", (event) =>
+      Effect.sync(() => {
+        const branch = world.research.branchForSession(event.sessionID)
+        if (!branch || branch.state !== "exploring" || event.background.length) return
+        world.research.settleBranch(branch.sessionID, branch.id, "explored")
+        Effect.runFork(changed({ sessionID: branch.sessionID, kind: "routes" }))
+      }).pipe(Effect.ignore),
+    )
 
     // Every request starts with a short, timed picture of the trader's world (see context.ts). It is
     // added to the request only, before the trader's latest message, and never stored in the chat.
@@ -114,15 +238,26 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
             Effect.tryPromise({
               try: () => runCommand(registry, world, { name: fn, input: args(value), sessionID: context.sessionID }),
               catch: fail,
-            }).pipe(Effect.map((result) => ({ content: result.text }))),
+            }).pipe(
+              Effect.tap((result) => Effect.sync(() => (result.named && result.focus ? markChat(context.sessionID, result.focus, "desk") : undefined))),
+              Effect.map((result) => ({ content: result.text })),
+            ),
         })
-      const write = <I>(name: string, description: string, input: Schema.Codec<I>, run: (input: I, context: { sessionID: string; agent: string }) => string) =>
+      const write = <I>(
+        name: string,
+        description: string,
+        input: Schema.Codec<I>,
+        run: (input: I, context: { sessionID: string; agent: string }) => string | Promise<string>,
+        kind?: "markets" | "theses" | "routes" | "evidence" | "map",
+      ) =>
         editor.add({
           name,
           description,
           input,
           execute: (value: I, context) =>
-            Effect.try({ try: () => ({ content: run(value, { sessionID: context.sessionID, agent: String(context.agent) }) }), catch: fail }),
+            Effect.tryPromise({ try: async () => ({ content: await run(value, { sessionID: context.sessionID, agent: String(context.agent) }) }), catch: fail }).pipe(
+              Effect.tap(() => (kind ? changed({ sessionID: world.research.chatOf(context.sessionID), kind }) : Effect.void)),
+            ),
         })
 
       add("market_search", "search", Schema.Struct({ query: Schema.String.annotate({ description: "Words to search for" }) }), (i) => i.query)
@@ -191,9 +326,14 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
             sourceKind: input.script ? "script" : input.url ? "web" : "note",
             seenAt: seen && !Number.isNaN(seen.getTime()) ? seen : undefined,
             addedBy: context.agent,
+            // Filed in this chat; when a subagent exploring a route files it, it belongs to that route
+            // and to the chat the route is in.
+            sessionID: world.research.chatOf(context.sessionID),
+            branchId: world.research.branchForSession(context.sessionID)?.id,
           })
           return "Saved."
         },
+        "evidence",
       )
       write(
         "market_note",
@@ -218,6 +358,7 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           const { link, created } = world.research.link({ ...input, by: context.agent })
           return `${created ? "Linked" : "Updated link"} #${link.id}: ${link.from.title} ${link.effect} ${link.to.title}.`
         },
+        "map",
       )
       write(
         "map_retire",
@@ -227,20 +368,25 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           const link = world.research.retire(input.link, input.reason)
           return `Retired #${link.id}.`
         },
+        "map",
       )
       write(
         "explore_open",
-        "Open possibilities to explore in this chat, as children of a parent possibility (omit parent for the question itself). Use for open questions like 'what could happen next', not for lookups. Returns their ids.",
+        "Open possibilities to explore in this chat, as children of a parent possibility (omit parent for the question itself). Use for open questions like 'what could happen next', not for lookups. Mark a possibility's stance 'against' when it works against the view the chat leans to. Returns their ids; to have a subagent explore one, put 'route #<id>' in the subagent's description.",
         Schema.Struct({
           parent: Schema.optional(Schema.Number),
-          possibilities: Schema.Array(Schema.Struct({ title: Schema.String, ticker: Schema.optional(Ticker) })),
+          possibilities: Schema.Array(
+            Schema.Struct({ title: Schema.String, ticker: Schema.optional(Ticker), stance: Schema.optional(Schema.Literals(["against", "for"])) }),
+          ),
         }),
         (input, context) => {
+          const session = world.research.chatOf(context.sessionID)
           const opened = input.possibilities.map((p) =>
-            world.research.openBranch(context.sessionID, { title: p.title, parent: input.parent, ticker: p.ticker }),
+            world.research.openBranch(session, { title: p.title, parent: input.parent, ticker: p.ticker, stance: p.stance }),
           )
           return opened.map((b) => `#${b.id} ${b.title}`).join("\n")
         },
+        "routes",
       )
       write(
         "explore_settle",
@@ -251,9 +397,53 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           reason: Schema.optional(Schema.String),
         }),
         (input, context) => {
-          const branch = world.research.settleBranch(context.sessionID, input.id, input.state, input.reason)
+          const session = world.research.chatOf(context.sessionID)
+          const branch = world.research.settleBranch(session, input.id, input.state, input.reason)
           return `#${branch.id} ${branch.state.replace("_", " ")}.`
         },
+        "routes",
+      )
+      write(
+        "explore_if",
+        "Record your forecast for a market if a possibility comes true (e.g. if the ceasefire holds, the hike market falls to about 35%). Use when a possibility clearly moves a market.",
+        Schema.Struct({ id: Schema.Number.annotate({ description: "Possibility id" }), ticker: Ticker, probability: Schema.Number }),
+        (input) => {
+          const branch = world.research.setIf(input.id, input.ticker, input.probability)
+          return `#${branch.id}: if it happens, ${input.ticker} at ${Math.round(input.probability * 100)}%.`
+        },
+        "routes",
+      )
+      write(
+        "desk_forecast",
+        "Record your own forecast for a market once you have researched it: the probability that it resolves Yes on that ticker, and why in one or two sentences. The trader sees it labelled as the desk's AI forecast. Record a new one when your view changes.",
+        Schema.Struct({ ticker: Ticker, probability: Schema.Number.annotate({ description: "Between 0.01 and 0.99" }), rationale: Schema.String }),
+        async (input, context) => {
+          if (!(input.probability >= 0.01 && input.probability <= 0.99)) throw new Error("give a probability between 0.01 and 0.99")
+          const target = world.views.target(input.ticker)
+          if (!target || target.startsWith("user:")) throw new Error(`unknown market ${input.ticker}`)
+          await world.views.addDeskForecast({ target, probability: input.probability, rationale: input.rationale, sessionID: world.research.chatOf(context.sessionID) })
+          markChat(context.sessionID, target, "desk")
+          return `Recorded ${Math.round(input.probability * 100)}% on ${input.ticker}.`
+        },
+        "markets",
+      )
+      write(
+        "thesis_draft",
+        "Note a thesis that is taking shape in this chat, without asking the trader. It shows as 'forming' in their Theses tab, where they can save it. Include the Markdown document (## Why, ## The case, ## What would change my mind).",
+        Schema.Struct({
+          title: Schema.String,
+          statement: Schema.String,
+          kill: Schema.optional(Schema.String.annotate({ description: "What would prove the thesis wrong" })),
+          horizon: Schema.optional(Schema.String),
+          markets: Schema.optional(Schema.Array(Ticker)),
+          body: Schema.String.annotate({ description: "The thesis document, Markdown" }),
+        }),
+        (input, context) => {
+          const markets = (input.markets ?? []).flatMap((t) => world.storedTicker(world.views.target(t) ?? "")?.eventId ?? [])
+          const draft = world.views.saveDraft({ sessionID: world.research.chatOf(context.sessionID), title: input.title, statement: input.statement, kill: input.kill, horizon: input.horizon, markets, body: input.body })
+          return `Noted "${draft.title}" as forming.`
+        },
+        "theses",
       )
 
       editor.add({
@@ -286,6 +476,8 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
               try: () => world.paper.place({ ...order, override: true, by: String(context.agent) }),
               catch: fail,
             })
+            markChat(context.sessionID, instrumentId, "desk")
+            yield* changed({ sessionID: context.sessionID, kind: "paper" })
             return { content: orderOutput(world, placed, true).text }
           }),
       })
@@ -302,12 +494,26 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
           markets: Schema.optional(Schema.Array(Ticker)),
           claims: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, ticker: Schema.optional(Ticker) }))),
           links: Schema.optional(Schema.Array(Schema.Number)),
+          body: Schema.optional(Schema.String.annotate({ description: "The thesis document, Markdown (## Why, ## The case, ## What would change my mind)" })),
         }),
         execute: (input, context) =>
           Effect.gen(function* () {
             const markets = (input.markets ?? []).flatMap((t) => world.views.target(t) ?? [])
             const links = (input.links ?? []).flatMap((id) => world.research.linkById(id) ?? [])
-            yield* ctx.permission.assert({
+            // The draft is what the trader decides on; it stays as the record of a "Not now".
+            const draft =
+              world.views.drafts({ sessionID: context.sessionID, status: "open" }).find((d) => d.title.toLowerCase() === input.title.toLowerCase()) ??
+              world.views.saveDraft({
+                sessionID: context.sessionID,
+                title: input.title,
+                statement: input.statement,
+                kill: input.kill,
+                horizon: input.horizon,
+                markets: markets.flatMap((m) => world.storedTicker(m)?.eventId ?? []),
+                body: input.body ?? "",
+              })
+            yield* ctx.permission
+              .assert({
               sessionID: context.sessionID,
               agent: context.agent,
               action: "thesis",
@@ -320,9 +526,15 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
                 markets: (input.markets ?? []).map(String),
                 claims: (input.claims ?? []).map((c) => c.text),
                 links: links.map((l) => `${l.from.title} ${l.effect} ${l.to.title}`),
+                body: input.body,
               },
               source: { type: "tool", messageID: context.messageID, id: context.id },
-            })
+              })
+              .pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => world.views.settleDraft(draft.id, "dismissed")).pipe(Effect.andThen(changed({ sessionID: context.sessionID, kind: "theses" }))),
+                ),
+              )
             return yield* Effect.try({
               try: () => {
                 const thesis = world.views.createThesis({
@@ -331,19 +543,36 @@ export const TradingPlugin = define<Global.Service | Scope.Scope>({
                   horizon: input.horizon,
                   kill: input.kill,
                   markets,
+                  notes: input.body,
                 })
+                world.views.settleDraft(draft.id, "saved", thesis.id)
                 for (const c of input.claims ?? [])
                   world.views.addClaim(thesis.id, { text: c.text, target: c.ticker ? world.views.target(c.ticker) : undefined })
                 world.research.accept(links.map((l) => l.id))
                 return { content: `The trader saved the thesis "${thesis.title}" (${thesis.id}).` }
               },
               catch: fail,
-            })
+            }).pipe(Effect.tap(() => changed({ sessionID: context.sessionID, kind: "theses" })))
           }),
       })
     })
   }),
-})
+  })
+}
+
+/** The route a subagent explores, from "route #12: ..." in its description. */
+export function routeOf(description: string) {
+  const match = /route #(\d+)/i.exec(description)
+  return match ? Number(match[1]) : undefined
+}
+
+/** One short line for a route step, from a tool call's input. */
+function stepText(tool: string, input: unknown) {
+  const value = (input ?? {}) as { query?: string; url?: string; summary?: string }
+  if (tool === "evidence_add") return value.summary ?? "filed evidence"
+  if (tool === "webfetch") return `read ${value.url ?? "a page"}`
+  return `searched "${value.query ?? ""}"`
+}
 
 const Ticker = Schema.String.annotate({ description: "Market ticker, e.g. FED-CUT-RATES-MAR26.Y; find tickers with market_search" })
 const Subject = Schema.String.annotate({ description: "A market ticker, or a short name for something that is not a market ('US strikes on Iran')" })

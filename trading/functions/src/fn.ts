@@ -47,6 +47,8 @@ export interface Result<Data = unknown> extends Output<Data> {
   fn: string
   /** Instrument the chat should now focus on, if the command looked at one. */
   focus?: string
+  /** The input named that instrument, rather than the runner falling back to the chat's focus. */
+  named?: boolean
 }
 
 /** A mistake the trader can fix (unknown ticker, bad arguments). Shown as-is. */

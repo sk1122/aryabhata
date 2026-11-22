@@ -76,6 +76,14 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/src/routes/session/index.tsx` | `thesis_save` and `paper_order` calls read as what they ask ("Save thesis …", "Paper buy $300 …"), not raw arguments | The chat shows intent, not JSON |
 | `packages/tui/src/component/prompt/autocomplete.tsx` | The one-Enter rule compares the text typed before the token is removed | The step 5 version never fired |
 
+## New screens, phase 1 (data flowing in)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/schema/src/config/flag.ts` | New flag `trading_panel` | The new right panel lands over several phases; the old rail stays until it is done |
+| `packages/core/src/plugin/internal.ts` | Registers `makeTradingPlugin({ panel: Flag … "trading_panel" })` instead of `TradingPlugin` | The trading plugin reads the flag without importing core (core imports the plugin) |
+| `packages/core/test/aryabhata-agents.test.ts` | Fake host accepts `tool.hook`; expects the skeptic agent and the `desk_forecast`, `explore_if`, `thesis_draft` tools | The plugin now hooks tool calls to log route steps |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |

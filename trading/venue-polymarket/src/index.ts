@@ -88,6 +88,23 @@ export class PolymarketVenue implements Venue {
       .filter((i) => !opts?.activeOnly || i.active)
   }
 
+  /** The busiest open events of the day, their open markets ranked by how far the price moved in a day. */
+  async movers(limit: number) {
+    const url = new URL(`${POLYMARKET.gamma}/events`)
+    for (const [key, value] of Object.entries({ active: "true", closed: "false", order: "volume24hr", ascending: "false", limit: "40" }))
+      url.searchParams.set(key, value)
+    const events = await this.get<GammaEvent[]>(url)
+    return events
+      .flatMap((event) =>
+        (event.markets ?? [])
+          .filter((market) => market.closed !== true && typeof market.oneDayPriceChange === "number")
+          .map((market) => ({ instrument: instruments(market, event)[0], change24h: market.oneDayPriceChange as number })),
+      )
+      .filter((m): m is { instrument: Instrument; change24h: number } => m.instrument !== undefined)
+      .sort((a, b) => Math.abs(b.change24h) - Math.abs(a.change24h))
+      .slice(0, limit)
+  }
+
   async instrument(id: string) {
     const market = await this.marketBy("clob_token_ids", native(id))
     const found = instruments(market, market.events?.[0]).find((i) => i.id === id)
@@ -368,6 +385,7 @@ interface GammaMarket {
   feesEnabled?: boolean
   feeSchedule?: unknown
   events?: GammaEvent[]
+  oneDayPriceChange?: number
 }
 
 interface GammaEvent {

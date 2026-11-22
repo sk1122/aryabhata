@@ -3,6 +3,7 @@ import path from "path"
 import analystTemplate from "./prompts/analyst.txt" with { type: "text" }
 import desk from "./prompts/desk.txt" with { type: "text" }
 import researcher from "./prompts/researcher.txt" with { type: "text" }
+import skeptic from "./prompts/skeptic.txt" with { type: "text" }
 
 export type Effect = "allow" | "ask" | "deny"
 export interface Rule {
@@ -44,8 +45,11 @@ export const MARKET_TOOLS = ["market_search", "market_details", "market_event", 
 /** Reading the trader's views, the causal map and this chat's exploration. Open to every agent. */
 export const VIEW_READ_TOOLS = ["my_view", "thesis_get", "evidence_list", "track_record", "map_read", "explore_read"] as const
 
-/** The desk's bookkeeping: notes, evidence, map links and explorations. Never forecasts. */
-export const BOOKKEEPING_TOOLS = ["evidence_add", "market_note", "map_link", "map_retire", "explore_open", "explore_settle"] as const
+/** The desk's bookkeeping: notes, evidence, map links and explorations. Never the trader's forecasts. */
+export const BOOKKEEPING_TOOLS = ["evidence_add", "market_note", "map_link", "map_retire", "explore_open", "explore_settle", "explore_if"] as const
+
+/** The desk's own outputs, labelled as AI: its forecast, and theses it sees forming. Only the desk records them. */
+export const DESK_TOOLS = ["desk_forecast", "thesis_draft"] as const
 
 /** Kept from the engine defaults: reading secrets files always asks. */
 const SECRETS: Rule[] = [
@@ -77,9 +81,11 @@ export const AGENTS: readonly AgentDef[] = [
       allow("skill"),
       allow("subagent", "researcher"),
       allow("subagent", "analyst"),
+      allow("subagent", "skeptic"),
       ...MARKET_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...BOOKKEEPING_TOOLS.map((tool) => allow(tool)),
+      ...DESK_TOOLS.map((tool) => allow(tool)),
       // Saving a thesis always asks the trader: Save or Not now.
       allow("thesis_save"),
       { action: "thesis", resource: "*", effect: "ask" },
@@ -109,6 +115,30 @@ export const AGENTS: readonly AgentDef[] = [
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       allow("evidence_add"),
       allow("market_note"),
+      ...toolOutput,
+    ],
+  },
+  {
+    id: "skeptic",
+    name: "Skeptic",
+    description:
+      "Works the other side of the view the chat leans to: opens and explores the routes that would make it wrong, with sourced evidence. Put 'route #<id>' and the view to argue against in the description. Cannot run code.",
+    mode: "subagent",
+    color: "#e26a75",
+    system: skeptic,
+    allow: [
+      allow("webfetch"),
+      allow("websearch"),
+      allow("read"),
+      allow("market_search"),
+      allow("market_details"),
+      allow("market_event"),
+      ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
+      allow("evidence_add"),
+      allow("market_note"),
+      allow("explore_open"),
+      allow("explore_settle"),
+      allow("explore_if"),
       ...toolOutput,
     ],
   },
@@ -145,7 +175,7 @@ export const REMOVED_AGENTS = ["plan", "explore", "general"] as const
 /**
  * Engine agents kept but hidden: not in the picker and never the default. Our
  * agents' permissions never allow starting them (desk may only start researcher
- * and analyst). They stay registered only because the engine's own test suite
+ * analyst and skeptic). They stay registered only because the engine's own test suite
  * creates sessions with it.
  */
 export const HIDDEN_AGENTS = ["build"] as const

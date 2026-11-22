@@ -103,7 +103,7 @@ import BrowserPlugin from "@opencode/plugin-browser"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
-import { TradingPlugin } from "@aryabhata/plugin"
+import { makeTradingPlugin } from "@aryabhata/plugin"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
@@ -250,7 +250,7 @@ const pre = [
   VcsGitPlugin.Plugin,
   AgentPlugin.Plugin,
   // aryabhata: replaces the coding agents with the trading desk agents. Plan mode removed.
-  TradingPlugin,
+  makeTradingPlugin({ panel: Flag.Service.use((flags) => flags.enabled("trading_panel")) }),
   ForkNoticePlugin.Plugin,
   CommandPlugin.Plugin,
   GoalPlugin.Plugin,
