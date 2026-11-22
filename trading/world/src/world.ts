@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { mkdirSync } from "fs"
+import os from "os"
 import path from "path"
 import type {
   Account,
@@ -8,6 +9,7 @@ import type {
   Fill,
   Instrument,
   Interval,
+  MarketGroup,
   Position,
   Quote,
   Range,
@@ -17,6 +19,8 @@ import type {
   VenueEvent,
 } from "@aryabhata/venue-sdk"
 import { DDL, SCHEMA_VERSION } from "./schema"
+import { Research } from "./research"
+import { Views } from "./views"
 import { freeBase, outcomeCode, tickerBase } from "./ticker"
 
 /** How long each kind of venue data is served from the store before refetching, in ms. */
@@ -38,6 +42,8 @@ export interface WorldOptions {
   venues: Venue[]
   now?: () => Date
   freshness?: Partial<Freshness>
+  /** Folder for thesis Markdown files. Defaults to `theses/` beside the database. */
+  thesesDir?: string
 }
 
 /** An instrument plus the ticker the harness gave it. */
@@ -56,6 +62,8 @@ export class World {
   private readonly venues: Map<string, Venue>
   private readonly now: () => Date
   private readonly freshness: Freshness
+  /** The trader's events, theses, claims, forecasts and evidence. */
+  readonly views: Views
 
   constructor(options: WorldOptions) {
     if (options.path !== ":memory:") mkdirSync(path.dirname(options.path), { recursive: true })
@@ -65,10 +73,62 @@ export class World {
     // Columns added after a table first shipped; older world.db files get them here.
     const columns = this.db.query<{ name: string }, []>("pragma table_info(position)").all()
     if (!columns.some((c) => c.name === "status")) this.db.exec("alter table position add column status text")
-    this.db.query("insert or ignore into meta (key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION))
+    const evidenceColumns = this.db.query<{ name: string }, []>("pragma table_info(evidence)").all()
+    if (!evidenceColumns.some((c) => c.name === "link_id")) this.db.exec("alter table evidence add column link_id integer")
+    this.db.query("insert or replace into meta (key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION))
     this.venues = new Map(options.venues.map((venue) => [venue.id, venue]))
     this.now = options.now ?? (() => new Date())
     this.freshness = { ...FRESHNESS, ...options.freshness }
+    const thesesDir =
+      options.thesesDir ??
+      (options.path === ":memory:"
+        ? path.join(os.tmpdir(), `aryabhata-theses-${process.pid}-${Math.random().toString(36).slice(2)}`)
+        : path.join(path.dirname(options.path), "theses"))
+    this.views = new Views(this, this.db, this.now, thesesDir)
+    this.research = new Research(this, this.db, this.now)
+  }
+
+  /** Notes, the causal map, each chat's explorations and what the trader did in a chat. */
+  readonly research: Research
+
+  /** A group with its markets in venue order, each with its YES (or first) outcome, from the store. */
+  group(id: string): StoredGroup | undefined {
+    const row = this.db.query<GroupRow, [string]>("select * from market_group where id = ?").get(id)
+    if (!row) return undefined
+    const members = this.db
+      .query<{ event_id: string; label: string | null }, [string]>("select event_id, label from group_member where group_id = ? order by rowid")
+      .all(id)
+      .flatMap((member) => {
+        const outcomes = this.outcomesOf(member.event_id)
+        const yes = outcomes.find((o) => outcomeCode(o.outcome ?? undefined) === "Y") ?? outcomes[0]
+        const row = yes && this.db.query<InstrumentRow, [string]>("select * from instrument where id = ?").get(yes.id)
+        return row ? [{ eventId: member.event_id, label: member.label ?? undefined, instrument: this.listed(toInstrument(row)) }] : []
+      })
+    return {
+      id: row.id,
+      venue: row.venue,
+      title: row.title,
+      exclusive: row.exclusive === 1,
+      volume: row.volume ?? undefined,
+      volume24h: row.volume_24h ?? undefined,
+      members,
+    }
+  }
+
+  /** The group a market belongs to, if the venue listed it in one. */
+  groupOf(instrumentId: string) {
+    const row = this.db
+      .query<{ group_id: string }, [string]>(
+        "select m.group_id from group_member m join instrument i on i.event_id = m.event_id where i.id = ?",
+      )
+      .get(instrumentId)
+    return row?.group_id
+  }
+
+  /** The last stored quote, without fetching: for quick reads such as the agent's context. */
+  storedQuote(id: string) {
+    const row = this.latest<QuoteRow>("quote", id)
+    return row ? toQuote(row) : undefined
   }
 
   close() {
@@ -241,6 +301,18 @@ export class World {
     return positions
   }
 
+  /** The account's last stored position snapshot, without fetching. */
+  lastPositions(account: Account): Position[] {
+    const synced = this.synced(account, "position")
+    return synced === undefined ? [] : this.storedPositions(account, synced)
+  }
+
+  /** The stored ticker of an instrument, without fetching. */
+  storedTicker(id: string) {
+    const row = this.db.query<InstrumentRow, [string]>("select * from instrument where id = ?").get(id)
+    return row ? this.listed(toInstrument(row)) : undefined
+  }
+
   /** All stored fills for the account, fetching only those newer than the last stored one. */
   async fills(account: Account): Promise<Fill[]> {
     const synced = this.synced(account, "fill")
@@ -390,6 +462,19 @@ export class World {
         ),
       ),
     )()
+    const grouped = instruments.filter((i): i is Instrument & { group: MarketGroup; eventId: string } => Boolean(i.group && i.eventId))
+    const group = this.db.query(
+      `insert into market_group (id, venue, title, exclusive, volume, volume_24h, fetched_at) values (?, ?, ?, ?, ?, ?, ?)
+       on conflict (id) do update set title = excluded.title, exclusive = excluded.exclusive, volume = excluded.volume,
+         volume_24h = excluded.volume_24h, fetched_at = excluded.fetched_at`,
+    )
+    const member = this.db.query("insert or replace into group_member (group_id, event_id, label) values (?, ?, ?)")
+    this.db.transaction(() =>
+      grouped.forEach((i) => {
+        group.run(i.group.id, i.venue, i.group.title, i.group.exclusive ? 1 : 0, i.group.volume ?? null, i.group.volume24h ?? null, fetchedAt)
+        member.run(i.group.id, i.eventId, i.group.label ?? null)
+      }),
+    )()
   }
 
   private storedPositions(account: Account, fetchedAt: number): Position[] {
@@ -445,6 +530,25 @@ export class World {
   private venueOf(instrumentId: string) {
     return this.venue(instrumentId.split(":")[0]!)
   }
+}
+
+export interface StoredGroup {
+  id: string
+  venue: string
+  title: string
+  exclusive: boolean
+  volume?: number
+  volume24h?: number
+  members: { eventId: string; label?: string; instrument: Listed }[]
+}
+
+interface GroupRow {
+  id: string
+  venue: string
+  title: string
+  exclusive: number
+  volume: number | null
+  volume_24h: number | null
 }
 
 interface InstrumentRow {

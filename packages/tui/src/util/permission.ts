@@ -128,6 +128,23 @@ export function permissionPresentation(
     }
   }
 
+  // Aryabhata: the desk asks before saving a view as a thesis.
+  if (action === "thesis") {
+    const list = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
+    return {
+      icon: "◆",
+      title: `Save thesis “${text(metadata.title) || resources[0] || ""}”`,
+      lines: [
+        text(metadata.statement),
+        ...(list(metadata.markets).length ? ["", `Markets: ${list(metadata.markets).join(", ")}`] : []),
+        ...(list(metadata.claims).length ? ["", "Claims:", ...list(metadata.claims).map((claim) => `  • ${claim}`)] : []),
+        ...(list(metadata.links).length ? ["", "Rests on:", ...list(metadata.links).map((link) => `  → ${link}`)] : []),
+        ...(text(metadata.kill) ? ["", `Wrong if: ${text(metadata.kill)}`] : []),
+        ...(text(metadata.horizon) ? [`Horizon: ${text(metadata.horizon)}`] : []),
+      ].filter((line, index) => index > 0 || line),
+    }
+  }
+
   if (action === "doom_loop") {
     return {
       icon: "⟳",

@@ -85,18 +85,82 @@ const search: Result = {
   text: "",
   data: {
     query: "fed",
-    markets: [
+    groups: [
       {
-        ticker: "FED-CUT-MAR26.Y",
-        title: "Will the Fed cut rates in March?",
-        active: true,
-        outcomes: [
-          { ticker: "FED-CUT-MAR26.Y", outcome: "Yes", mid: 0.47 },
-          { ticker: "FED-CUT-MAR26.N", outcome: "No", mid: 0.53 },
+        id: "polymarket:group:1",
+        title: "Fed decision in December?",
+        shape: "options",
+        exclusive: true,
+        volume: 49_781_688,
+        ticker: "FED-INCR-DEC26.Y",
+        rows: [
+          { ticker: "FED-INCR-DEC26.Y", label: "25 bps increase", mid: 0.895, active: true },
+          { ticker: "NO-CHNG-DEC26.Y", label: "No change", mid: 0.0675, active: true },
+          { ticker: "FED-DCRS-DEC26.Y", label: "25 bps decrease", mid: 0.0055, active: true },
+        ],
+      },
+      {
+        id: "polymarket:group:2",
+        title: "Fed rate cut by…?",
+        shape: "dates",
+        exclusive: false,
+        volume: 3_893_765,
+        ticker: "FED-CUT-JAN27.Y",
+        rows: [
+          { ticker: "FED-CUT-JAN27.Y", label: "January Meeting", mid: 0.009, endDate: "2027-01-28T00:00:00Z", active: true },
+          { ticker: "FED-CUT-JUL27.Y", label: "July Meeting", mid: 0.495, endDate: "2027-07-29T00:00:00Z", active: true },
         ],
       },
     ],
     asOf,
+  },
+}
+
+const eventCard: Result = {
+  fn: "event",
+  title: "WTI above…?",
+  notice: "",
+  text: "",
+  data: {
+    id: "polymarket:group:3",
+    title: "WTI above…?",
+    shape: "numbers",
+    exclusive: false,
+    volume: 120_000,
+    focus: "WTI-100-NOV26.Y",
+    rows: [
+      { ticker: "WTI-80-NOV26.Y", label: "↑ $80", mid: 0.92, active: true },
+      { ticker: "WTI-100-NOV26.Y", label: "↑ $100", mid: 0.05, active: true },
+    ],
+    asOf,
+  },
+}
+
+const map: Result = {
+  fn: "map",
+  title: "Map · Hormuz traffic",
+  notice: "",
+  text: "",
+  data: {
+    node: { id: "polymarket:1", kind: "market", title: "Hormuz traffic normal by Dec 31?" },
+    causes: [{ id: 1, other: "US strikes on Iran", effect: "lowers", strength: "strong", why: "Strikes trigger tanker attacks.", status: "accepted", evidence: 2 }],
+    effects: [{ id: 2, other: "WTI above $100 in November?", effect: "lowers", strength: "medium", why: "Open strait eases supply.", status: "proposed", evidence: 0 }],
+  },
+}
+
+const explored: Result = {
+  fn: "explored",
+  title: "Explored",
+  notice: "",
+  text: "",
+  data: {
+    branches: [
+      { id: 1, title: "Iran situation right now", state: "explored", stale: false, depth: 0 },
+      { id: 2, parentId: 1, title: "Renewed Israel–US air campaign", state: "open", stale: false, depth: 1 },
+      { id: 3, parentId: 1, title: "Hormuz deal by Nov 30", state: "ruled_out", reason: "Talks collapsed on Nov 20.", stale: false, depth: 1 },
+      { id: 4, parentId: 1, title: "Ceasefire holds", state: "explored", stale: true, ticker: "ISRL-X-IRAN-NOV26.Y", depth: 1 },
+    ],
+    related: [],
   },
 }
 
@@ -143,14 +207,39 @@ describe.each([80, 160])("widgets at %i columns", (width) => {
     expect(lines.findIndex((l) => l.includes("Settled"))).toBeLessThan(lines.findIndex((l) => l.includes("Team X wins?")))
   })
 
-  test("search: one row per market with its price and question", async () => {
+  test("search: one entry per event, best-traded first, with its top options or ladder ends", async () => {
     const frame = await draw(search, width)
-    expect(frame).toContain("47.0¢ FED-CUT-MAR26")
-    expect(frame).toContain("Will the Fed cut rates in March?")
+    expect(frame.indexOf("Fed decision in December?")).toBeLessThan(frame.indexOf("Fed rate cut by"))
+    expect(frame).toContain("25 bps increase 89.5¢")
+    expect(frame).toContain("January Meeting 0.9¢ … July Meeting 49.5¢ (2)")
+  })
+
+  test("event card: every market as a row with a bar, the one in focus first-class", async () => {
+    const frame = await draw(eventCard, width)
+    expect(frame).toContain("Ladder over values")
+    expect(frame).toMatch(/↑ \$80\s+█+·*\s+92\.0¢/)
+    expect(frame).toMatch(/↑ \$100\s+█*·+\s+5\.0¢/)
+  })
+
+  test("map: what moves the market and what it moves, proposals dimmed", async () => {
+    const frame = await draw(map, width)
+    expect(frame).toContain("Moved by")
+    expect(frame).toContain("← US strikes on Iran")
+    expect(frame).toContain("→ WTI above $100 in November?")
+    expect(frame).toContain("proposed")
+  })
+
+  test("explored: a tree with state marks, reasons and moved markets", async () => {
+    const frame = await draw(explored, width)
+    expect(frame).toContain("✓ Iran situation right now")
+    expect(frame).toContain("  ○ Renewed Israel–US air campaign")
+    expect(frame).toContain("  ✕ Hormuz deal by Nov 30")
+    expect(frame).toContain("Talks collapsed on Nov 20.")
+    expect(frame).toContain("· moved")
   })
 
   test("no line is wider than the panel", async () => {
-    for (const result of [chart, book, settled, search]) {
+    for (const result of [chart, book, settled, search, eventCard, map, explored]) {
       const frame = await draw(result, width)
       expect(frame.split("\n").every((line) => line.trimEnd().length <= width)).toBe(true)
     }

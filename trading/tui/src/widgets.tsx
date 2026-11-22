@@ -10,16 +10,36 @@ import {
   usd,
   type AccountData,
   type AliasData,
+  type EventData,
+  type EvidenceData,
+  type ForecastData,
+  type RecordData,
+  type ThesisCardData,
+  type ThesisListData,
+  type ViewData,
   type BookData,
   type ChartData,
   type MarketData,
   type PortfolioData,
   type Result,
   type SearchData,
+  type EventCardData,
+  type ExploredData,
+  type MapData,
 } from "@aryabhata/functions"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import type { RGBA } from "@opentui/core"
 import { createSignal, For, Match, Show, Switch } from "solid-js"
+import { EventCardWidget, ExploredWidget, GroupListWidget, MapWidget } from "./research"
+import {
+  EventWidget,
+  EvidenceWidget,
+  ForecastWidget,
+  RecordWidget,
+  ThesisListWidget,
+  ThesisWidget,
+  ViewWidget,
+} from "./views"
 
 /** What a widget can ask the panel to do: open a market, or rerun with other arguments. */
 export interface Actions {
@@ -39,7 +59,16 @@ export function Widget(props: { result: Result; width: number; height: number; t
   return (
     <Switch fallback={<text fg={props.theme.text.muted}>{props.result.text}</text>}>
       <Match when={props.result.fn === "search"}>
-        <SearchWidget data={props.result.data as SearchData} {...common()} />
+        <GroupListWidget data={props.result.data as SearchData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "event"}>
+        <EventCardWidget data={props.result.data as EventCardData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "map"}>
+        <MapWidget data={props.result.data as MapData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "explored"}>
+        <ExploredWidget data={props.result.data as ExploredData} {...common()} />
       </Match>
       <Match when={props.result.fn === "market"}>
         <MarketWidget data={props.result.data as MarketData} {...common()} />
@@ -52,6 +81,27 @@ export function Widget(props: { result: Result; width: number; height: number; t
       </Match>
       <Match when={props.result.fn === "portfolio"}>
         <PortfolioWidget data={props.result.data as PortfolioData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "view"}>
+        <ViewWidget data={props.result.data as ViewData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "forecast"}>
+        <ForecastWidget data={props.result.data as ForecastData} {...common()} />
+      </Match>
+      <Match when={(props.result.fn === "thesis" || props.result.fn === "claim") && "claims" in (props.result.data as object)}>
+        <ThesisWidget data={props.result.data as ThesisCardData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "thesis" && "theses" in (props.result.data as object)}>
+        <ThesisListWidget data={props.result.data as ThesisListData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "evidence"}>
+        <EvidenceWidget data={props.result.data as EvidenceData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "custom"}>
+        <EventWidget data={props.result.data as EventData} {...common()} />
+      </Match>
+      <Match when={props.result.fn === "record"}>
+        <RecordWidget data={props.result.data as RecordData} {...common()} />
       </Match>
       <Match when={props.result.fn === "account"}>
         <AccountWidget data={props.result.data as AccountData} theme={props.theme} />
@@ -88,34 +138,6 @@ export function Clickable(props: { onClick: () => void; theme: ResolvedTheme; ch
   )
 }
 
-export function SearchWidget(props: Props<SearchData>) {
-  const tickerWidth = () => Math.min(22, Math.max(8, ...props.data.markets.map((m) => m.ticker.length)))
-  return (
-    <box flexDirection="column">
-      <Stamp when={props.data.asOf} theme={props.theme} />
-      <Show when={props.data.markets.length > 0} fallback={<text fg={props.theme.text.muted}>No open markets match.</text>}>
-        <For each={props.data.markets}>
-          {(market) => {
-            const yes = () => market.outcomes.find((o) => o.ticker === market.ticker)
-            return (
-              <Clickable theme={props.theme} onClick={() => props.act.run("market", market.ticker)}>
-                <text fg={props.theme.text.base} wrapMode="none">
-                  {pad(price(yes()?.mid), 7, true)}{" "}
-                  <span style={{ fg: props.theme.text.muted }}>{pad(market.ticker.replace(/\.[A-Z0-9]+$/, ""), tickerWidth())}</span>{" "}
-                  {clip(market.title, props.width - tickerWidth() - 10)}
-                </text>
-              </Clickable>
-            )
-          }}
-        </For>
-        <text fg={props.theme.text.faint} wrapMode="none">
-          Click a market, or /market &lt;ticker&gt;
-        </text>
-      </Show>
-    </box>
-  )
-}
-
 export function MarketWidget(props: Props<MarketData>) {
   const label = (text: string) => <span style={{ fg: props.theme.text.muted }}>{pad(text, 10)}</span>
   return (
@@ -124,6 +146,15 @@ export function MarketWidget(props: Props<MarketData>) {
       <text fg={props.theme.text.base}>
         <b>{props.data.question}</b>
       </text>
+      <Show when={props.data.group}>
+        {(group) => (
+          <Clickable theme={props.theme} onClick={() => props.act.run("event", group().id)}>
+            <text fg={props.theme.text.muted} wrapMode="none">
+              {clip(`Part of “${group().title}” · all ${group().count} markets ›`, props.width)}
+            </text>
+          </Clickable>
+        )}
+      </Show>
       <box height={1} />
       <text fg={props.theme.text.base} wrapMode="none">
         {label(props.data.outcome ?? "price")}
@@ -157,6 +188,11 @@ export function MarketWidget(props: Props<MarketData>) {
         {label("ticker")}
         {props.data.ticker}
       </text>
+      <Show when={props.data.notes}>
+        <box height={1} />
+        <text fg={props.theme.text.muted}>Notes</text>
+        <text fg={props.theme.text.base}>{clip(props.data.notes!, Math.max(120, 4 * props.width))}</text>
+      </Show>
       <box height={1} />
       <text fg={props.theme.text.muted}>How it resolves</text>
       <text fg={props.theme.text.base}>{clip(props.data.rules.replace(/\n{2,}/g, "\n"), Math.max(200, (props.height - 14) * props.width))}</text>

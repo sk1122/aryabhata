@@ -2,17 +2,13 @@ import type { Interval, Quote } from "@aryabhata/venue-sdk"
 import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
 import { downsample, fill } from "./math"
+import { cardText, event, explored, groupCard, map, questionOf, type GroupCard } from "./research"
+import { claim, custom, evidence, forecast, record, thesis, view } from "./views"
 
 export interface SearchData {
   query: string
-  /** One row per market; `ticker` opens it (its YES outcome, or the first). */
-  markets: {
-    ticker: string
-    title: string
-    endDate?: string
-    active: boolean
-    outcomes: { ticker: string; outcome?: string; mid?: number }[]
-  }[]
+  /** One row per event, best-traded first; a one-market event opens straight away. */
+  groups: (GroupCard & { ticker: string })[]
   asOf: string
 }
 
@@ -22,32 +18,36 @@ export const search: Fn<SearchData> = {
   usage: "<words>",
   description: "Find markets by name; pick one to open it",
   instrument: "none",
-  tool: { name: "market_search", description: "Search prediction markets by words. Returns one line per market: ticker, prices in cents, question." },
+  tool: {
+    name: "market_search",
+    description:
+      "Search prediction markets by words. Returns events, most traded first; each lists its markets (dates, values or options) with tickers and YES prices.",
+  },
   async run({ args }, world) {
     const query = args.join(" ")
     if (!query) throw new FnError("Type what to look for, e.g. /search fed rate cut")
-    const found = await world.search(query, { limit: 40, activeOnly: true })
-    const quotes = found.length ? await world.quotes(found.map((i) => i.id)) : []
-    const mid = new Map(quotes.map((q) => [q.instrumentId, midOf(q)]))
-    const markets = [...Map.groupBy(found, (i) => i.eventId ?? i.id).values()].slice(0, 15).map((outcomes) => {
-      const open = outcomes.find((o) => o.outcome?.toLowerCase() === "yes") ?? outcomes[0]!
-      return {
-        ticker: open.ticker,
-        title: String(open.terms.question ?? open.name.replace(/\s+—\s+[^—]+$/, "")),
-        endDate: typeof open.terms.endDate === "string" ? open.terms.endDate : undefined,
-        active: open.active,
-        outcomes: outcomes.map((o) => ({ ticker: o.ticker, outcome: o.outcome, mid: mid.get(o.id) })),
-      }
-    })
-    const when = quotes[0]?.asOf ?? new Date()
+    const found = await world.search(query, { limit: 10, activeOnly: true })
+    const yes = [...Map.groupBy(found, (i) => i.eventId ?? i.id).values()].map(
+      (outcomes) => outcomes.find((o) => o.outcome?.toLowerCase() === "yes") ?? outcomes[0]!,
+    )
+    const byGroup = Map.groupBy(yes, (i) => i.group?.id ?? i.id)
+    const groups = await Promise.all(
+      [...byGroup.values()].map(async (members) => {
+        const first = members[0]!
+        const card = await groupCard(
+          world,
+          first.group ?? { id: first.id, title: questionOf(first), exclusive: false },
+          members.map((m) => ({ label: members.length > 1 ? m.group?.label : undefined, instrument: m })),
+        )
+        return { ...card, ticker: card.rows[0]!.ticker }
+      }),
+    )
+    const when = groups[0]?.asOf ?? new Date()
     return {
       title: `Search “${query}”`,
-      notice: `${markets.length} markets for “${query}”`,
-      text: [
-        `Markets matching "${query}" (prices as of ${asOf(when)}):`,
-        ...markets.map((m) => `${m.ticker}  ${m.outcomes.map((o) => `${o.outcome ?? "?"} ${price(o.mid)}`).join(" / ")}  ${m.title}`),
-      ].join("\n"),
-      data: { query, markets, asOf: when.toISOString() },
+      notice: `${groups.length} events for “${query}”`,
+      text: [`Events matching "${query}", most traded first (prices as of ${asOf(when)}):`, ...groups.map(cardText)].join("\n"),
+      data: { query, groups: groups.map(({ asOf: _, ...g }) => g), asOf: when.toISOString() },
     }
   },
 }
@@ -66,6 +66,12 @@ export interface MarketData {
   tickSize?: number
   minOrderSize?: number
   fees?: string
+  /** The event this market belongs to, when the venue lists it with others. */
+  group?: { id: string; title: string; count: number }
+  /** What the agents have noted about this market, dated lines. */
+  notes?: string
+  /** Links on the causal map that touch this market. */
+  mapLinks: number
 }
 
 export const market: Fn<MarketData> = {
@@ -108,6 +114,16 @@ export const market: Fn<MarketData> = {
       tickSize: typeof terms.tickSize === "number" ? terms.tickSize : undefined,
       minOrderSize: typeof terms.minOrderSize === "number" ? terms.minOrderSize : undefined,
       fees: fee?.rate !== undefined ? `${(fee.rate * 100).toFixed(1)}% ${fee.takerOnly ? "taker only" : "maker and taker"}` : undefined,
+      group: (() => {
+        const id = world.groupOf(instrument.id)
+        const group = id ? world.group(id) : undefined
+        return group && group.members.length > 1 ? { id: group.id, title: group.title, count: group.members.length } : undefined
+      })(),
+      notes: world.research.note(instrument.id)?.body,
+      mapLinks: (() => {
+        const around = world.research.around(instrument.id)
+        return around ? around.causes.length + around.effects.length : 0
+      })(),
     }
     return {
       title: data.ticker,
@@ -121,6 +137,8 @@ export const market: Fn<MarketData> = {
           .map((s) => `${s.ticker} ${price(s.mid)}`)
           .join(", ") || "none"}.`,
         `Resolution rules: ${data.rules}`,
+        ...(data.group ? [`Part of "${data.group.title}" (${data.group.count} markets; market_event shows them all).`] : []),
+        ...(data.notes ? [`Notes:\n${data.notes}`] : []),
       ].join("\n"),
       data,
     }
@@ -411,6 +429,16 @@ export function defaultRegistry() {
     .register(market)
     .register(chart)
     .register(book)
+    .register(event)
+    .register(view)
+    .register(map)
+    .register(explored)
+    .register(forecast)
+    .register(thesis)
+    .register(claim)
+    .register(evidence)
+    .register(custom)
+    .register(record)
     .register(portfolio)
     .register(account)
     .register(alias)

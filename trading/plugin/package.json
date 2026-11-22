@@ -18,6 +18,7 @@
     "@aryabhata/agents": "workspace:*",
     "@aryabhata/functions": "workspace:*",
     "@aryabhata/venue-polymarket": "workspace:*",
+    "@aryabhata/venue-sdk": "workspace:*",
     "@aryabhata/world": "workspace:*",
     "@opencode/ai": "workspace:*",
     "@opencode/plugin": "workspace:*",

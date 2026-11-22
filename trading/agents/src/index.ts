@@ -1,4 +1,6 @@
-import analyst from "./prompts/analyst.txt" with { type: "text" }
+import os from "os"
+import path from "path"
+import analystTemplate from "./prompts/analyst.txt" with { type: "text" }
 import desk from "./prompts/desk.txt" with { type: "text" }
 import researcher from "./prompts/researcher.txt" with { type: "text" }
 
@@ -23,12 +25,27 @@ export interface AgentDef {
 
 const allow = (action: string, resource = "*"): Rule => ({ action, resource, effect: "allow" })
 
+/** The Python analysis environment the analyst works in (trading/analysis in this repo). */
+export const ANALYSIS_DIR = path.resolve(import.meta.dir, "..", "..", "analysis")
+/**
+ * Where the analyst saves its scripts: the data folder, beside world.db, never the source tree.
+ * Same rule as the Python package's world_path.
+ */
+export const SCRIPTS_DIR = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "aryabhata", "scripts")
+const analyst = analystTemplate.replaceAll("{{ANALYSIS_DIR}}", ANALYSIS_DIR).replaceAll("{{SCRIPTS_DIR}}", SCRIPTS_DIR)
+
 /** Large tool results are saved under the data folder; agents may read them back. */
 export const TOOL_OUTPUT = "*/aryabhata/tool-output/*"
 const toolOutput = [allow("external_directory", TOOL_OUTPUT), allow("read", TOOL_OUTPUT)]
 
 /** Market tools registered by the trading plugin; read-only, served from the world store. */
-export const MARKET_TOOLS = ["market_search", "market_details", "market_chart", "market_book", "portfolio"] as const
+export const MARKET_TOOLS = ["market_search", "market_details", "market_event", "market_chart", "market_book", "portfolio"] as const
+
+/** Reading the trader's views, the causal map and this chat's exploration. Open to every agent. */
+export const VIEW_READ_TOOLS = ["my_view", "thesis_get", "evidence_list", "track_record", "map_read", "explore_read"] as const
+
+/** The desk's bookkeeping: notes, evidence, map links and explorations. Never forecasts. */
+export const BOOKKEEPING_TOOLS = ["evidence_add", "market_note", "map_link", "map_retire", "explore_open", "explore_settle"] as const
 
 /** Kept from the engine defaults: reading secrets files always asks. */
 const SECRETS: Rule[] = [
@@ -61,6 +78,11 @@ export const AGENTS: readonly AgentDef[] = [
       allow("subagent", "researcher"),
       allow("subagent", "analyst"),
       ...MARKET_TOOLS.map((tool) => allow(tool)),
+      ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
+      ...BOOKKEEPING_TOOLS.map((tool) => allow(tool)),
+      // Saving a thesis always asks the trader: Save or Not now.
+      allow("thesis_save"),
+      { action: "thesis", resource: "*", effect: "ask" },
       ...toolOutput,
     ],
   },
@@ -72,13 +94,24 @@ export const AGENTS: readonly AgentDef[] = [
     mode: "subagent",
     color: "#c9955a",
     system: researcher,
-    allow: [allow("webfetch"), allow("websearch"), allow("read"), allow("market_search"), allow("market_details"), ...toolOutput],
+    allow: [
+      allow("webfetch"),
+      allow("websearch"),
+      allow("read"),
+      allow("market_search"),
+      allow("market_details"),
+      allow("market_event"),
+      ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
+      allow("evidence_add"),
+      allow("market_note"),
+      ...toolOutput,
+    ],
   },
   {
     id: "analyst",
     name: "Analyst",
     description:
-      "Answers quantitative questions by writing and running Python (pandas, numpy, scipy, statsmodels) in the analysis environment. Cannot browse the web.",
+      "Answers quantitative questions about markets by writing and running Python against live prices and the trader's data: base rates, price moves, backtests, position maths. Cannot browse the web.",
     mode: "subagent",
     color: "#9b87c9",
     system: analyst,
@@ -90,6 +123,12 @@ export const AGENTS: readonly AgentDef[] = [
       allow("patch"),
       allow("glob"),
       allow("grep"),
+      allow("thesis_get"),
+      allow("evidence_add"),
+      allow("market_note"),
+      // The analysis environment and the scripts folder usually sit outside the chat's project folder.
+      allow("external_directory", `${ANALYSIS_DIR}/*`),
+      allow("external_directory", `${SCRIPTS_DIR}/*`),
       ...toolOutput,
     ],
   },

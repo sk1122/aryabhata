@@ -33,7 +33,11 @@ const it = testEffect(
 )
 
 /** What the trading plugin registered besides agents: its RPC handlers and its tools. */
-const registered = { handlers: undefined as undefined | Record<string, (input: unknown, context: unknown) => Effect.Effect<unknown, unknown>>, tools: [] as { name: string }[] }
+const registered = {
+  handlers: undefined as undefined | Record<string, (input: unknown, context: unknown) => Effect.Effect<unknown, unknown>>,
+  tools: [] as { name: string }[],
+  hooks: [] as string[],
+}
 
 const tradingHost = (agent: Agent.Interface) =>
   host({
@@ -60,6 +64,13 @@ const tradingHost = (agent: Agent.Interface) =>
       list: () => Effect.die("unused tool.list"),
       hook: () => Effect.die("unused tool.hook"),
     } as never,
+    session: {
+      hook: ((name: string) =>
+        Effect.sync(() => {
+          registered.hooks.push(name)
+          return { dispose: Effect.void }
+        })) as never,
+    },
   })
 
 const load = Effect.gen(function* () {
@@ -150,18 +161,44 @@ describe("aryabhata agents", () => {
 })
 
 describe("aryabhata market tools and commands", () => {
-  it.effect("registers the market tools; desk may use all, researcher may search and read details", () =>
+  it.effect("registers the market and bookkeeping tools; desk may use all, saving a thesis asks", () =>
     Effect.gen(function* () {
       const desk = yield* agent("desk")
       const researcher = yield* agent("researcher")
       const analyst = yield* agent("analyst")
       const names = registered.tools.map((tool) => tool.name).sort()
-      expect(names).toEqual(["market_book", "market_chart", "market_details", "market_search", "portfolio"])
+      expect(names).toEqual([
+        "evidence_add",
+        "evidence_list",
+        "explore_open",
+        "explore_read",
+        "explore_settle",
+        "map_link",
+        "map_read",
+        "map_retire",
+        "market_book",
+        "market_chart",
+        "market_details",
+        "market_event",
+        "market_note",
+        "market_search",
+        "my_view",
+        "portfolio",
+        "thesis_get",
+        "thesis_save",
+        "track_record",
+      ])
+      // No agent can record a forecast: there is no such tool, and none is granted.
+      expect(names.some((name) => name.includes("forecast"))).toBe(false)
       for (const name of names) expect(effect(desk, name)).toBe("allow")
       expect(effect(researcher, "market_search")).toBe("allow")
-      expect(effect(researcher, "market_details")).toBe("allow")
+      expect(effect(researcher, "evidence_add")).toBe("allow")
+      expect(effect(desk, "thesis")).toBe("ask")
+      expect(effect(researcher, "thesis_save")).toBe("deny")
+      expect(effect(researcher, "map_link")).toBe("deny")
       expect(effect(researcher, "portfolio")).toBe("deny")
-      for (const name of names) expect(effect(analyst, name)).toBe("deny")
+      expect(effect(analyst, "evidence_add")).toBe("allow")
+      expect(effect(analyst, "market_chart")).toBe("deny")
     }),
   )
 
@@ -169,7 +206,25 @@ describe("aryabhata market tools and commands", () => {
     Effect.gen(function* () {
       yield* load
       const commands = (yield* registered.handlers!.commands!({}, {})) as { name: string }[]
-      expect(commands.map((c) => c.name)).toEqual(["search", "market", "chart", "book", "portfolio", "account", "alias"])
+      expect(commands.map((c) => c.name)).toEqual([
+        "search",
+        "market",
+        "chart",
+        "book",
+        "event",
+        "view",
+        "map",
+        "explored",
+        "forecast",
+        "thesis",
+        "claim",
+        "evidence",
+        "custom",
+        "record",
+        "portfolio",
+        "account",
+        "alias",
+      ])
       const result = (yield* registered.handlers!.run!({ name: "account" }, {})) as { text: string }
       expect(result.text).toBe("No accounts added.")
       const failure = yield* Effect.flip(

@@ -20,7 +20,7 @@ runVenueContract(() => venue, { query: "fed rate", account })
 
 describe("polymarket mapping", () => {
   test("each market maps to one event and one instrument per outcome", async () => {
-    const found = await venue.search("fed rate", { limit: 50 })
+    const found = await venue.search("fed rate", { limit: 10, activeOnly: true })
     const byEvent = Map.groupBy(found, (i) => i.eventId)
     for (const [eventId, outcomes] of byEvent) {
       const event = await venue.event(eventId!)

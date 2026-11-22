@@ -62,6 +62,8 @@ export type AutocompleteOption = {
   destructive?: { id: string; confirm: string; run: () => void }
   kind?: "skill" | "agent" | "reference"
   queueable?: boolean
+  /** aryabhata: a command a plugin marks `suggested`; ranked first. */
+  promoted?: boolean
 }
 
 type AutocompleteResults = {
@@ -495,7 +497,15 @@ export function Autocomplete(props: {
       return [slash.name, ...(slash.aliases ?? [])].map((name) => ({
         display: `/${name}`,
         description: command.description ?? command.title,
-        onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+        // aryabhata: a command typed out in full runs on the first Enter instead of only completing.
+        onSelect: slash.arguments
+          ? () => {
+              if (props.input().plainText.trim() !== `/${name}`) return insertSlash(name)
+              const cursor = props.input().logicalCursor
+              props.input().deleteRange(0, 0, cursor.row, cursor.col)
+              return command.run()
+            }
+          : command.run,
       }))
     })
     const commandNames = new Set<string>()
@@ -526,6 +536,7 @@ export function Autocomplete(props: {
     return results.map((item) => ({
       ...item,
       display: item.display.padEnd(max + 2),
+      promoted: promoted.has(item.display),
     }))
   })
 
@@ -593,6 +604,8 @@ export function Autocomplete(props: {
             score *= 2
           }
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
+          // aryabhata: the trading commands win over engine commands that match as well.
+          if (objResults.obj.promoted) score *= 1.5
           return score * (1 + frecencyScore)
         },
       })

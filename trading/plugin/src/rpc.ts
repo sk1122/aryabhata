@@ -36,7 +36,13 @@ export const Definition = Rpc.define({
     },
     run: {
       input: Schema.toStandardSchemaV1(
-        Schema.Struct({ name: Schema.String, input: Schema.optional(Schema.String), sessionID: Schema.optional(Schema.String) }),
+        Schema.Struct({
+          name: Schema.String,
+          input: Schema.optional(Schema.String),
+          sessionID: Schema.optional(Schema.String),
+          // A background read (the rail refreshing), not something the trader did.
+          quiet: Schema.optional(Schema.Boolean),
+        }),
       ),
       output: Schema.toStandardSchemaV1(Result),
       // A mistake the trader can fix: unknown ticker, bad arguments. Its message is shown as-is.

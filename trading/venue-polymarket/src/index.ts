@@ -64,15 +64,28 @@ export class PolymarketVenue implements Venue {
     this.fetch = retrying(fetch)
   }
 
+  /**
+   * Gamma matches words, not meaning, so "fed december" puts a $70k dissent market beside the $50M
+   * rate decision. Events are ranked by money traded, which is what a trader means by "the market".
+   * `limit` counts events (groups), not instruments.
+   */
   async search(query: string, opts?: SearchOptions) {
     const url = new URL(`${POLYMARKET.gamma}/public-search`)
     url.searchParams.set("q", query)
-    url.searchParams.set("limit_per_type", String(opts?.limit ?? 10))
+    url.searchParams.set("limit_per_type", String(Math.max(opts?.limit ?? 10, 20)))
+    if (opts?.activeOnly) url.searchParams.set("events_status", "active")
     const found = await this.get<{ events?: GammaEvent[] }>(url)
     return (found.events ?? [])
-      .flatMap((event) => (event.markets ?? []).flatMap((market) => instruments(market, event)))
+      .filter((event) => !opts?.activeOnly || event.closed !== true)
+      .sort((a, b) => activity(b) - activity(a))
+      .slice(0, opts?.limit ?? 10)
+      .flatMap((event) => {
+        const markets = event.markets ?? []
+        // Past rungs of a date ladder are settled; show only what still trades when anything does.
+        const open = markets.filter((market) => market.closed !== true)
+        return (opts?.activeOnly && open.length ? open : markets).flatMap((market) => instruments(market, event))
+      })
       .filter((i) => !opts?.activeOnly || i.active)
-      .slice(0, opts?.limit ?? 20)
   }
 
   async instrument(id: string) {
@@ -261,7 +274,25 @@ function instruments(market: GammaMarket, event?: GammaEvent): Instrument[] {
     outcome: outcomes[index],
     terms: terms(market, event),
     active: market.active === true && market.closed !== true,
+    group: event
+      ? {
+          id: `${VENUE}:group:${event.id}`,
+          title: event.title,
+          label: market.groupItemTitle || undefined,
+          exclusive: event.negRisk === true,
+          volume: number(event.volume),
+          volume24h: number(event.volume24hr),
+        }
+      : undefined,
   }))
+}
+
+/** Recent money first, then all-time money: a live market beats an old famous one. */
+const activity = (event: GammaEvent) => (number(event.volume24hr) ?? 0) * 30 + (number(event.volume) ?? 0)
+
+const number = (value: unknown) => {
+  const n = typeof value === "string" ? Number(value) : value
+  return typeof n === "number" && Number.isFinite(n) ? n : undefined
 }
 
 function toEvent(market: GammaMarket, event?: GammaEvent): VenueEvent {
@@ -346,6 +377,10 @@ interface GammaEvent {
   category?: string
   tags?: { label: string }[]
   markets?: GammaMarket[]
+  negRisk?: boolean
+  closed?: boolean
+  volume?: number | string
+  volume24hr?: number | string
 }
 
 interface ClobBook {

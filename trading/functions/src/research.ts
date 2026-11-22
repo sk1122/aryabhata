@@ -1,0 +1,205 @@
+import { groupShape, labelValue, type GroupShape, type Quote } from "@aryabhata/venue-sdk"
+import type { Branch, Listed, MapLink, World } from "@aryabhata/world"
+import { asOf, price } from "./format"
+import { FnError, type Fn } from "./fn"
+
+/** One market inside an event card or a search result, with its YES price. */
+export interface GroupRow {
+  ticker: string
+  label: string
+  mid?: number
+  endDate?: string
+  active: boolean
+}
+
+/** Related markets laid out the way they are read: by date, by value, or as options. */
+export interface GroupCard {
+  id: string
+  title: string
+  shape: GroupShape
+  exclusive: boolean
+  volume?: number
+  volume24h?: number
+  rows: GroupRow[]
+}
+
+/** Builds a card from a group's markets: picks a label for each, prices them, orders them by shape. */
+export async function groupCard(
+  world: World,
+  group: { id: string; title: string; exclusive: boolean; volume?: number; volume24h?: number },
+  members: { label?: string; instrument: Listed }[],
+): Promise<GroupCard & { asOf: Date }> {
+  const quotes = members.length ? await world.quotes(members.map((m) => m.instrument.id)) : []
+  const mids = new Map(quotes.map((q) => [q.instrumentId, midOf(q)]))
+  const shape = groupShape(members.map((m) => m.label))
+  const rows = members.map(
+    (m): GroupRow => ({
+      ticker: m.instrument.ticker,
+      label: m.label ?? questionOf(m.instrument),
+      mid: mids.get(m.instrument.id),
+      endDate: typeof m.instrument.terms.endDate === "string" ? m.instrument.terms.endDate : undefined,
+      active: m.instrument.active,
+    }),
+  )
+  const ordered =
+    shape === "dates"
+      ? rows.sort((a, b) => (a.endDate ?? "").localeCompare(b.endDate ?? ""))
+      : shape === "numbers"
+        ? rows.sort((a, b) => (labelValue(a.label) ?? 0) - (labelValue(b.label) ?? 0))
+        : rows.sort((a, b) => (b.mid ?? -1) - (a.mid ?? -1))
+  return { ...group, shape, rows: ordered, asOf: quotes[0]?.asOf ?? new Date() }
+}
+
+/** A market's question: the venue's, or its name without the outcome. */
+export const questionOf = (instrument: Listed) => String(instrument.terms.question ?? instrument.name.replace(/\s+—\s+[^—]+$/, ""))
+
+/** How a card reads as text for the agent. */
+export function cardText(card: GroupCard) {
+  if (card.rows.length === 1) return `${card.rows[0]!.ticker}  YES ${price(card.rows[0]!.mid)}  ${card.title}`
+  const kind = { dates: "a ladder over dates", numbers: "a ladder over values", options: card.exclusive ? "options, exactly one resolves YES" : "separate markets" }[card.shape]
+  return [`${card.title} (${kind}${card.volume ? `, $${compact(card.volume)} traded` : ""}):`, ...card.rows.map((r) => `  ${price(r.mid).padStart(6)}  ${r.label}  [${r.ticker}]`)].join("\n")
+}
+
+export interface EventCardData extends GroupCard {
+  /** The market the trader came from, highlighted in the card. */
+  focus?: string
+  asOf: string
+}
+
+export const event: Fn<EventCardData> = {
+  name: "event",
+  title: "Event",
+  usage: "[ticker]",
+  description: "All the markets of one event, laid out by date, by value or as options",
+  instrument: "optional",
+  tool: {
+    name: "market_event",
+    description: "All markets of the event a ticker belongs to (a date ladder, a price ladder or a set of options), with YES prices.",
+  },
+  async run({ instrumentId, args }, world) {
+    const groupId = args.find((a) => a.includes(":group:")) ?? (instrumentId ? world.groupOf(instrumentId) : undefined)
+    if (!groupId) throw new FnError(instrumentId ? "This market is not part of a larger event" : "Pick a market first: /search fed rate")
+    const group = world.group(groupId)
+    if (!group) throw new FnError("That event is not stored yet; search for it first")
+    const card = await groupCard(world, group, group.members)
+    const focus = instrumentId ? group.members.find((m) => m.instrument.id === instrumentId)?.instrument.ticker : undefined
+    return {
+      title: group.title,
+      notice: `${group.title}: ${card.rows.length} markets`,
+      text: `${cardText(card)}\nPrices as of ${asOf(card.asOf)}.`,
+      data: { ...card, focus, asOf: card.asOf.toISOString() },
+    }
+  },
+}
+
+export interface MapData {
+  node?: { id: string; kind: string; title: string }
+  causes: LinkView[]
+  effects: LinkView[]
+}
+
+export interface LinkView {
+  id: number
+  other: string
+  effect: "raises" | "lowers"
+  strength: string
+  why: string
+  status: string
+  evidence: number
+}
+
+export const map: Fn<MapData> = {
+  name: "map",
+  title: "Map",
+  usage: "[ticker or driver]",
+  description: "What moves a market and what it moves, from your causal map",
+  instrument: "optional",
+  tool: {
+    name: "map_read",
+    description:
+      "The causal map around a market ticker or a driver (e.g. 'US strikes on Iran'): what moves it and what it moves, with how strongly and why.",
+  },
+  async run({ instrumentId, args }, world) {
+    const subject = instrumentId ?? args.join(" ")
+    if (!subject) throw new FnError("Name a market or a driver, e.g. /map US strikes on Iran")
+    const around = world.research.around(subject)
+    const view = (l: MapLink, other: "from" | "to"): LinkView => ({
+      id: l.id,
+      other: l[other].title,
+      effect: l.effect,
+      strength: l.strength,
+      why: l.why,
+      status: l.status,
+      evidence: l.evidence,
+    })
+    const data: MapData = around
+      ? { node: around.node, causes: around.causes.map((l) => view(l, "from")), effects: around.effects.map((l) => view(l, "to")) }
+      : { causes: [], effects: [] }
+    const title = around?.node.title ?? subject
+    const line = (l: LinkView, arrow: string) =>
+      `  #${l.id} ${arrow} ${l.other} (${l.effect}, ${l.strength}${l.status === "proposed" ? ", proposed" : ""}; ${l.evidence} evidence): ${l.why}`
+    return {
+      title: `Map · ${title}`,
+      notice: `Map: ${data.causes.length} causes, ${data.effects.length} effects`,
+      text: around
+        ? [`Causal map around "${title}":`, "Moved by:", ...data.causes.map((l) => line(l, "←")), "Moves:", ...data.effects.map((l) => line(l, "→"))].join("\n")
+        : `Nothing on the map for "${title}" yet.`,
+      data,
+    }
+  },
+}
+
+export interface ExploredData {
+  branches: (Pick<Branch, "id" | "title" | "state" | "reason" | "stale"> & { parentId?: number; ticker?: string; depth: number })[]
+  related: { sessionID: string; title: string; explored: number; ruledOut: number; open: number; stale: number; updatedAt: string }[]
+}
+
+export const explored: Fn<ExploredData> = {
+  name: "explored",
+  title: "Explored",
+  usage: "",
+  description: "The possibilities this chat has explored, left open and ruled out",
+  instrument: "none",
+  tool: {
+    name: "explore_read",
+    description: "This chat's exploration: each possibility with its id, state (open, explored, ruled out) and whether it has gone stale.",
+  },
+  async run({ sessionID }, world) {
+    if (!sessionID) throw new FnError("Open a chat first")
+    const tree = world.research.tree(sessionID)
+    const depth = (b: Branch): number => (b.parentId === undefined ? 0 : 1 + depth(tree.find((p) => p.id === b.parentId)!))
+    const ordered = walk(tree)
+    const tickers = new Map(
+      await Promise.all(
+        tree.filter((b) => b.target).map(async (b) => [b.id, (await world.instrument(b.target!)).ticker] as const),
+      ),
+    )
+    const roots = tree.filter((b) => b.parentId === undefined)
+    const related = roots.length ? world.research.related(roots.map((r) => r.title).join(" "), sessionID) : []
+    const data: ExploredData = {
+      branches: ordered.map((b) => ({ id: b.id, parentId: b.parentId, title: b.title, state: b.state, reason: b.reason, stale: b.stale, ticker: tickers.get(b.id), depth: depth(b) })),
+      related: related.map((r) => ({ sessionID: r.sessionID, title: r.root.title, explored: r.explored, ruledOut: r.ruledOut, open: r.open, stale: r.stale, updatedAt: r.root.updatedAt.toISOString() })),
+    }
+    const mark = { open: "○", explored: "✓", ruled_out: "✕" }
+    return {
+      title: "Explored",
+      notice: `${tree.length} possibilities`,
+      text: tree.length
+        ? data.branches
+            .map((b) => `${"  ".repeat(b.depth)}${mark[b.state]} #${b.id} ${b.title}${b.ticker ? ` [${b.ticker}]` : ""}${b.stale ? " (stale: its market moved)" : ""}${b.reason ? ` — ${b.reason}` : ""}`)
+            .join("\n")
+        : "Nothing explored in this chat yet.",
+      data,
+    }
+  },
+}
+
+/** Branches in reading order: each parent followed by its children. */
+function walk(tree: Branch[], parent?: number): Branch[] {
+  return tree.filter((b) => b.parentId === parent).flatMap((b) => [b, ...walk(tree, b.id)])
+}
+
+const midOf = (q?: Quote) => q?.mid ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : q?.last)
+
+export const compact = (n: number) =>
+  n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : n.toFixed(0)

@@ -35,6 +35,26 @@ export interface Instrument {
   /** Venue-specific terms: resolution rules, end date, fees, funding, strike... */
   terms: Record<string, unknown>
   active: boolean
+  /** The set of related markets this one belongs to (one rung of a date ladder, one option of a decision). */
+  group?: MarketGroup
+}
+
+/**
+ * Related markets a venue lists together: "Fed rate cut by…?" (one market per date), "WTI above…?"
+ * (one per price), "Fed decision in December?" (one per option). How a group is laid out comes from
+ * its labels: see `groupShape`.
+ */
+export interface MarketGroup {
+  id: string
+  title: string
+  /** This market's label inside the group: "March Meeting", "↑ $100", "25 bps increase". */
+  label?: string
+  /** Exactly one market in the group resolves YES. */
+  exclusive: boolean
+  /** Total traded volume in USD, for ranking. */
+  volume?: number
+  /** Volume in the last 24 hours, for ranking. */
+  volume24h?: number
 }
 
 export interface Quote extends Sourced {

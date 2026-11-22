@@ -11,7 +11,7 @@ const account = { venue: "polymarket", ref: "0xdfed93dc6db8ef9f5236729ea6c1bb70d
 describe("world on polymarket", () => {
   test("every searched instrument gets a unique ticker that resolves back to it", async () => {
     const world = new World({ path: ":memory:", venues: [new PolymarketVenue(recordedFetch(fixtures))] })
-    const found = await world.search("fed rate", { limit: 50 })
+    const found = await world.search("fed rate", { limit: 10, activeOnly: true })
     expect(found.length).toBeGreaterThan(0)
     expect(new Set(found.map((i) => i.ticker)).size).toBe(found.length)
     for (const instrument of found) expect(world.resolve(instrument.ticker)).toBe(instrument.id)

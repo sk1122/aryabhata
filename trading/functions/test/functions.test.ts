@@ -9,22 +9,18 @@ const run = (world: World, name: string, input?: string, sessionID = "ses_1") =>
   runCommand(registry, world, { name, input, sessionID })
 
 describe("commands", () => {
-  test("/search lists tickers with prices", async () => {
+  test("/search lists events with their markets and YES prices", async () => {
     const world = setup()
     const result = await run(world, "search", "rain")
     expect(result.fn).toBe("search")
-    // One row per market, opening on its YES outcome, with every outcome's price.
-    expect((result.data as { markets: unknown[] }).markets).toEqual([
+    expect((result.data as { groups: unknown[] }).groups).toEqual([
       expect.objectContaining({
-        ticker: "RAIN-TMRW-JAN26.Y",
         title: "Will it rain tomorrow?",
-        outcomes: [
-          { ticker: "RAIN-TMRW-JAN26.Y", outcome: "Yes", mid: 0.42 },
-          { ticker: "RAIN-TMRW-JAN26.N", outcome: "No", mid: 0.58 },
-        ],
+        ticker: "RAIN-TMRW-JAN26.Y",
+        rows: [expect.objectContaining({ ticker: "RAIN-TMRW-JAN26.Y", mid: 0.42 })],
       }),
     ])
-    expect(result.text).toContain("RAIN-TMRW-JAN26.Y  Yes 42.0¢ / No 58.0¢  Will it rain tomorrow?")
+    expect(result.text).toContain("RAIN-TMRW-JAN26.Y  YES 42.0¢  Will it rain tomorrow?")
   })
 
   test("a ticker focuses the chat; later commands without one use the focus", async () => {

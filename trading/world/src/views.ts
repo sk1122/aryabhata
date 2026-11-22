@@ -1,0 +1,688 @@
+import type { Database } from "bun:sqlite"
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs"
+import path from "path"
+import { clean } from "./research"
+import type { World } from "./world"
+
+/**
+ * The trader's side of the world model: their own events, theses and claims,
+ * forecasts and evidence. Forecasts and evidence are append-only (database
+ * triggers refuse updates and deletes). Every forecast stores the market price
+ * at the moment it was made, so skill is measured against the price the trader
+ * could have traded at.
+ *
+ * Theses live in the database and as Markdown files (YAML front matter plus
+ * free notes) the trader can edit in any editor; an edited file is read back
+ * the next time the thesis is read.
+ */
+
+export type Direction = "for" | "against" | "context"
+export type Strength = "weak" | "medium" | "strong"
+export type ThesisStatus = "draft" | "active" | "closed"
+
+export interface UserEvent {
+  id: string
+  slug: string
+  ticker: string
+  title: string
+  rule: string
+  resolveBy?: Date
+  outcome?: "yes" | "no"
+  resolvedAt?: Date
+}
+
+export interface Forecast {
+  id: number
+  target: string
+  probability: number
+  marketPrice?: number
+  marketAsOf?: Date
+  marketSource?: string
+  thesisId?: string
+  note?: string
+  createdAt: Date
+}
+
+export interface Claim {
+  id: string
+  thesisId: string
+  parentId?: string
+  text: string
+  target?: string
+  position: number
+}
+
+export interface Thesis {
+  id: string
+  title: string
+  statement: string
+  horizon?: string
+  kill?: string
+  status: ThesisStatus
+  notes: string
+  markets: string[]
+  claims: Claim[]
+  createdAt: Date
+  updatedAt: Date
+  file: string
+}
+
+export interface Evidence {
+  id: number
+  thesisId?: string
+  claimId?: string
+  target?: string
+  direction: Direction
+  strength: Strength
+  summary: string
+  quote?: string
+  sourceUrl?: string
+  sourceKind: "web" | "post" | "script" | "note"
+  linkId?: number
+  seenAt: Date
+  addedBy: string
+  createdAt: Date
+}
+
+export interface Scored {
+  forecast: Forecast
+  outcome: 0 | 1
+  brier: number
+  marketBrier?: number
+}
+
+export interface Record {
+  scored: Scored[]
+  pending: number
+  brier?: number
+  marketBrier?: number
+  /** Mean of (market Brier − trader Brier) over forecasts with a market price. Positive beats the market. */
+  skill?: number
+}
+
+export class Views {
+  readonly dir: string
+
+  constructor(
+    private readonly world: World,
+    private readonly db: Database,
+    private readonly now: () => Date,
+    dir: string,
+  ) {
+    this.dir = dir
+  }
+
+  // ----- user events -----
+
+  createEvent(input: { title: string; rule: string; resolveBy?: Date }): UserEvent {
+    const slug = this.unique("user_event", "slug", slugify(input.title))
+    const id = `user:${slug}`
+    this.db
+      .query("insert into user_event (id, slug, title, rule, resolve_by, created_at) values (?, ?, ?, ?, ?, ?)")
+      .run(id, slug, input.title, input.rule, input.resolveBy?.getTime() ?? null, this.now().getTime())
+    return this.userEvent(id)!
+  }
+
+  userEvent(idOrSlug: string): UserEvent | undefined {
+    const key = idOrSlug.replace(/^user:/i, "").replace(/^U:/i, "").toLowerCase()
+    const row = this.db.query<UserEventRow, [string]>("select * from user_event where slug = ?").get(key)
+    return row ? toUserEvent(row) : undefined
+  }
+
+  userEvents() {
+    return this.db.query<UserEventRow, []>("select * from user_event order by created_at desc").all().map(toUserEvent)
+  }
+
+  resolveEvent(idOrSlug: string, outcome: "yes" | "no") {
+    const event = this.userEvent(idOrSlug)
+    if (!event) throw new Error(`no event ${idOrSlug}`)
+    if (event.outcome) throw new Error(`${event.ticker} already resolved ${event.outcome.toUpperCase()}`)
+    this.db.query("update user_event set outcome = ?, resolved_at = ? where id = ?").run(outcome, this.now().getTime(), event.id)
+    return this.userEvent(event.id)!
+  }
+
+  /** A ticker, alias, instrument id or user-event name, as a forecast target id. */
+  target(text: string) {
+    const key = clean(text)
+    return this.world.resolve(key) ?? this.userEvent(key)?.id
+  }
+
+  /** Display name and ticker for a target. */
+  async describe(target: string) {
+    if (target.startsWith("user:")) {
+      const event = this.userEvent(target)
+      return { id: target, ticker: event?.ticker ?? target, name: event?.title ?? target }
+    }
+    const instrument = await this.world.instrument(target)
+    return { id: target, ticker: instrument.ticker, name: instrument.name }
+  }
+
+  // ----- forecasts -----
+
+  async forecast(input: { target: string; probability: number; thesisId?: string; note?: string }): Promise<Forecast> {
+    if (!(input.probability >= 0 && input.probability <= 1)) throw new Error("probability must be between 0 and 1")
+    const quote = input.target.startsWith("user:") ? undefined : await this.world.quote(input.target)
+    const mid =
+      quote?.mid ?? (quote?.bid !== undefined && quote?.ask !== undefined ? (quote.bid + quote.ask) / 2 : quote?.last)
+    const result = this.db
+      .query(
+        `insert into forecast (target, probability, market_price, market_as_of, market_source, thesis_id, note, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.target,
+        input.probability,
+        mid ?? null,
+        quote?.asOf.getTime() ?? null,
+        quote?.source ?? null,
+        input.thesisId ?? null,
+        input.note ?? null,
+        this.now().getTime(),
+      )
+    return this.forecastById(Number(result.lastInsertRowid))!
+  }
+
+  forecasts(target?: string): Forecast[] {
+    const rows = target
+      ? this.db.query<ForecastRow, [string]>("select * from forecast where target = ? order by created_at, id").all(target)
+      : this.db.query<ForecastRow, []>("select * from forecast order by created_at, id").all()
+    return rows.map(toForecast)
+  }
+
+  private forecastById(id: number) {
+    const row = this.db.query<ForecastRow, [number]>("select * from forecast where id = ?").get(id)
+    return row ? toForecast(row) : undefined
+  }
+
+  // ----- theses -----
+
+  createThesis(input: {
+    title: string
+    statement: string
+    horizon?: string
+    kill?: string
+    status?: ThesisStatus
+    markets?: string[]
+  }): Thesis {
+    const id = this.unique("thesis", "id", slugify(input.title))
+    const at = this.now().getTime()
+    this.db
+      .query(
+        "insert into thesis (id, title, statement, horizon, kill, status, notes, created_at, updated_at) values (?, ?, ?, ?, ?, ?, '', ?, ?)",
+      )
+      .run(id, input.title, input.statement, input.horizon ?? null, input.kill ?? null, input.status ?? "active", at, at)
+    for (const target of input.markets ?? []) this.linkMarket(id, target)
+    return this.write(id)
+  }
+
+  addClaim(thesisId: string, input: { text: string; target?: string; parentId?: string }): Claim {
+    const thesis = this.require(thesisId)
+    const position = thesis.claims.length + 1
+    const id = `${thesis.id}/c${position}`
+    this.db
+      .query("insert into claim (id, thesis_id, parent_id, text, target, position, created_at) values (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, thesis.id, input.parentId ?? null, input.text, input.target ?? null, position, this.now().getTime())
+    if (input.target) this.linkMarket(thesis.id, input.target)
+    this.touch(thesis.id)
+    this.write(thesis.id)
+    return this.require(thesis.id).claims.find((c) => c.id === id)!
+  }
+
+  linkMarket(thesisId: string, target: string) {
+    this.db.query("insert or ignore into thesis_market (thesis_id, target) values (?, ?)").run(thesisId, target)
+  }
+
+  setStatus(thesisId: string, status: ThesisStatus) {
+    const thesis = this.require(thesisId)
+    this.db.query("update thesis set status = ? where id = ?").run(status, thesis.id)
+    this.touch(thesis.id)
+    return this.write(thesis.id)
+  }
+
+  /** A thesis by id or title, after reading back any edits made to its file. */
+  thesis(idOrTitle: string): Thesis | undefined {
+    this.syncFiles()
+    const key = clean(idOrTitle)
+    const row =
+      this.db.query<ThesisRow, [string]>("select * from thesis where id = ?").get(key.toLowerCase()) ??
+      this.db.query<ThesisRow, [string]>("select * from thesis where lower(title) = lower(?)").get(key)
+    return row ? this.load(row) : undefined
+  }
+
+  theses(status?: ThesisStatus): Thesis[] {
+    this.syncFiles()
+    const rows = status
+      ? this.db.query<ThesisRow, [string]>("select * from thesis where status = ? order by updated_at desc").all(status)
+      : this.db.query<ThesisRow, []>("select * from thesis order by updated_at desc").all()
+    return rows.map((row) => this.load(row))
+  }
+
+  /** Theses that include a market, directly or through a claim. */
+  thesesFor(target: string) {
+    return this.theses().filter((t) => t.markets.includes(target) || t.claims.some((c) => c.target === target))
+  }
+
+  // ----- evidence -----
+
+  /**
+   * Records evidence. It must bear on something (a claim, thesis, market or map link), and a web
+   * source must be the page itself, not the site's home page. The same item recorded twice is
+   * returned, not stored again.
+   */
+  addEvidence(input: {
+    thesisId?: string
+    claimId?: string
+    target?: string
+    linkId?: number
+    direction: Direction
+    strength: Strength
+    summary: string
+    quote?: string
+    sourceUrl?: string
+    sourceKind: Evidence["sourceKind"]
+    seenAt?: Date
+    addedBy: string
+  }): Evidence {
+    const claimId = input.claimId ? clean(input.claimId) : undefined
+    const claim = claimId
+      ? this.db.query<{ id: string; thesis_id: string; target: string | null }, [string]>("select id, thesis_id, target from claim where id = ?").get(claimId)
+      : undefined
+    if (claimId && !claim) throw new Error(`no claim ${claimId}`)
+    const thesisId = input.thesisId ? this.require(input.thesisId).id : claim?.thesis_id
+    const target = input.target ?? claim?.target ?? undefined
+    if (!thesisId && !target && input.linkId === undefined)
+      throw new Error("evidence must bear on something: give a ticker, a thesis, a claim or a map link")
+    if (input.sourceKind === "web") requireArticle(input.sourceUrl)
+    const duplicate = this.evidence({ thesisId, claimId, target }).find(
+      (e) => e.summary === input.summary && (e.sourceUrl ?? "") === (input.sourceUrl ?? "") && (e.linkId ?? -1) === (input.linkId ?? -1),
+    )
+    if (duplicate) return duplicate
+    const at = this.now().getTime()
+    const result = this.db
+      .query(
+        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        thesisId ?? null,
+        claimId ?? null,
+        target ?? null,
+        input.linkId ?? null,
+        input.direction,
+        input.strength,
+        input.summary,
+        input.quote ?? null,
+        input.sourceUrl ?? null,
+        input.sourceKind,
+        (input.seenAt ?? this.now()).getTime(),
+        input.addedBy,
+        at,
+      )
+    return this.evidence({}).find((e) => e.id === Number(result.lastInsertRowid))!
+  }
+
+  evidence(filter: { thesisId?: string; claimId?: string; target?: string; linkId?: number }): Evidence[] {
+    const clauses = [
+      filter.linkId !== undefined ? ["link_id = ?", String(filter.linkId)] : undefined,
+      filter.thesisId ? ["thesis_id = ?", filter.thesisId] : undefined,
+      filter.claimId ? ["claim_id = ?", filter.claimId] : undefined,
+      filter.target ? ["target = ?", filter.target] : undefined,
+    ].filter((c): c is [string, string] => Boolean(c))
+    const where = clauses.length ? `where ${clauses.map((c) => c[0]).join(" and ")}` : ""
+    return this.db
+      .query<EvidenceRow, string[]>(`select * from evidence ${where} order by seen_at desc, id desc`)
+      .all(...clauses.map((c) => c[1]))
+      .map(toEvidence)
+  }
+
+  // ----- track record -----
+
+  /** Scores every forecast whose event has resolved. */
+  async record(): Promise<Record> {
+    const forecasts = this.forecasts()
+    const outcomes = new Map<string, 0 | 1 | undefined>()
+    for (const target of new Set(forecasts.map((f) => f.target))) outcomes.set(target, await this.outcome(target))
+    const scored = forecasts.flatMap((forecast): Scored[] => {
+      const outcome = outcomes.get(forecast.target)
+      if (outcome === undefined) return []
+      return [
+        {
+          forecast,
+          outcome,
+          brier: (forecast.probability - outcome) ** 2,
+          marketBrier: forecast.marketPrice === undefined ? undefined : (forecast.marketPrice - outcome) ** 2,
+        },
+      ]
+    })
+    const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined)
+    const withMarket = scored.filter((s) => s.marketBrier !== undefined)
+    return {
+      scored,
+      pending: forecasts.length - scored.length,
+      brier: mean(scored.map((s) => s.brier)),
+      marketBrier: mean(withMarket.map((s) => s.marketBrier!)),
+      skill: mean(withMarket.map((s) => s.marketBrier! - s.brier)),
+    }
+  }
+
+  private async outcome(target: string): Promise<0 | 1 | undefined> {
+    if (target.startsWith("user:")) {
+      const event = this.userEvent(target)
+      return event?.outcome ? (event.outcome === "yes" ? 1 : 0) : undefined
+    }
+    const resolution = await this.world.resolution(target).catch(() => null)
+    return resolution ? (resolution.payout >= 0.5 ? 1 : 0) : undefined
+  }
+
+  // ----- files -----
+
+  fileOf(id: string) {
+    return path.join(this.dir, `${id}.md`)
+  }
+
+  /** Writes the thesis file from the database. */
+  private write(id: string) {
+    const thesis = this.load(this.db.query<ThesisRow, [string]>("select * from thesis where id = ?").get(id)!)
+    mkdirSync(this.dir, { recursive: true })
+    const front = {
+      id: thesis.id,
+      title: thesis.title,
+      status: thesis.status,
+      statement: thesis.statement,
+      horizon: thesis.horizon ?? "",
+      kill: thesis.kill ?? "",
+      markets: thesis.markets.map((m) => this.label(m)),
+      claims: thesis.claims.map((c) => ({
+        id: c.id,
+        text: c.text,
+        ...(c.target ? { market: this.label(c.target) } : {}),
+        ...(c.parentId ? { parent: c.parentId } : {}),
+      })),
+    }
+    const body = `---\n${Bun.YAML.stringify(front, null, 2).trimEnd()}\n---\n\n${thesis.notes.trim() || "Notes go here."}\n`
+    writeFileSync(thesis.file, body)
+    this.db.query("update thesis set file_mtime = ? where id = ?").run(Math.round(statSync(thesis.file).mtimeMs), id)
+    return this.load(this.db.query<ThesisRow, [string]>("select * from thesis where id = ?").get(id)!)
+  }
+
+  /** Reads back thesis files edited (or created) since the database last saw them. */
+  private syncFiles() {
+    const names = (() => {
+      try {
+        return readdirSync(this.dir).filter((n) => n.endsWith(".md"))
+      } catch {
+        return []
+      }
+    })()
+    for (const name of names) {
+      const file = path.join(this.dir, name)
+      const modified = Math.round(statSync(file).mtimeMs)
+      const row = this.db.query<ThesisRow, [string]>("select * from thesis where id = ?").get(name.slice(0, -3))
+      if (row && row.file_mtime === modified) continue
+      const parsed = parseThesisFile(readFileSync(file, "utf8"))
+      if (!parsed) continue
+      this.importFile(name.slice(0, -3), parsed, modified)
+    }
+  }
+
+  private importFile(id: string, parsed: ParsedThesis, modified: number) {
+    const at = this.now().getTime()
+    const exists = this.db.query("select 1 from thesis where id = ?").get(id)
+    if (exists)
+      this.db
+        .query("update thesis set title = ?, statement = ?, horizon = ?, kill = ?, status = ?, notes = ?, updated_at = ?, file_mtime = ? where id = ?")
+        .run(parsed.title, parsed.statement, parsed.horizon ?? null, parsed.kill ?? null, parsed.status, parsed.notes, at, modified, id)
+    else
+      this.db
+        .query("insert into thesis (id, title, statement, horizon, kill, status, notes, created_at, updated_at, file_mtime) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, parsed.title, parsed.statement, parsed.horizon ?? null, parsed.kill ?? null, parsed.status, parsed.notes, at, at, modified)
+    this.db.query("delete from thesis_market where thesis_id = ?").run(id)
+    for (const market of parsed.markets) {
+      const target = this.target(market)
+      if (target) this.linkMarket(id, target)
+    }
+    this.db.query("delete from claim where thesis_id = ?").run(id)
+    parsed.claims.forEach((claim, index) => {
+      const target = claim.market ? this.target(claim.market) : undefined
+      this.db
+        .query("insert into claim (id, thesis_id, parent_id, text, target, position, created_at) values (?, ?, ?, ?, ?, ?, ?)")
+        .run(claim.id ?? `${id}/c${index + 1}`, id, claim.parent ?? null, claim.text, target ?? null, index + 1, at)
+    })
+  }
+
+  private load(row: ThesisRow): Thesis {
+    const markets = this.db
+      .query<{ target: string }, [string]>("select target from thesis_market where thesis_id = ? order by rowid")
+      .all(row.id)
+      .map((r) => r.target)
+    const claims = this.db
+      .query<ClaimRow, [string]>("select * from claim where thesis_id = ? order by position")
+      .all(row.id)
+      .map(toClaim)
+    return {
+      id: row.id,
+      title: row.title,
+      statement: row.statement,
+      horizon: row.horizon ?? undefined,
+      kill: row.kill ?? undefined,
+      status: row.status as ThesisStatus,
+      notes: row.notes,
+      markets,
+      claims,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+      file: this.fileOf(row.id),
+    }
+  }
+
+  /** A target as written in files: its ticker if it has one, else its id. */
+  private label(target: string) {
+    if (target.startsWith("user:")) return this.userEvent(target)?.ticker ?? target
+    const row = this.db
+      .query<{ base: string; outcome: string | null }, [string]>(
+        "select t.base, i.outcome from instrument i join ticker t on t.event_id = i.event_id where i.id = ?",
+      )
+      .get(target)
+    if (!row) return target
+    return this.world.resolve(row.base) === target ? row.base : `${row.base}.${outcomeSuffix(row.outcome)}`
+  }
+
+  private require(idOrTitle: string) {
+    const thesis = this.thesis(idOrTitle)
+    if (!thesis) throw new Error(`no thesis ${idOrTitle}`)
+    return thesis
+  }
+
+  private touch(id: string) {
+    this.db.query("update thesis set updated_at = ? where id = ?").run(this.now().getTime(), id)
+  }
+
+  private unique(table: "thesis" | "user_event", column: "id" | "slug", base: string) {
+    const taken = (candidate: string) => Boolean(this.db.query(`select 1 from ${table} where ${column} = ?`).get(candidate))
+    if (!taken(base)) return base
+    for (let n = 2; ; n++) if (!taken(`${base}-${n}`)) return `${base}-${n}`
+  }
+}
+
+interface ParsedThesis {
+  title: string
+  statement: string
+  horizon?: string
+  kill?: string
+  status: ThesisStatus
+  notes: string
+  markets: string[]
+  claims: { id?: string; text: string; market?: string; parent?: string }[]
+}
+
+/** Parses a thesis file. Returns undefined when the front matter is missing or has no title. */
+export function parseThesisFile(text: string): ParsedThesis | undefined {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text)
+  if (!match) return undefined
+  const front = (Bun.YAML.parse(match[1]!) ?? {}) as {
+    title?: string
+    statement?: string
+    horizon?: string
+    kill?: string
+    status?: string
+    markets?: string[]
+    claims?: { id?: string; text?: string; market?: string; parent?: string }[]
+  }
+  if (!front.title) return undefined
+  const notes = match[2]!.trim()
+  return {
+    title: String(front.title),
+    statement: String(front.statement ?? ""),
+    horizon: front.horizon ? String(front.horizon) : undefined,
+    kill: front.kill ? String(front.kill) : undefined,
+    status: front.status === "draft" || front.status === "closed" ? front.status : "active",
+    notes: notes === "Notes go here." ? "" : notes,
+    markets: (front.markets ?? []).map(String),
+    claims: (front.claims ?? [])
+      .filter((c) => c && c.text)
+      .map((c) => ({
+        id: c.id ? String(c.id) : undefined,
+        text: String(c.text),
+        market: c.market ? String(c.market) : undefined,
+        parent: c.parent ? String(c.parent) : undefined,
+      })),
+  }
+}
+
+export function slugify(text: string) {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48)
+      .replace(/-+$/g, "") || "thesis"
+  )
+}
+
+function outcomeSuffix(outcome: string | null) {
+  if (/^yes$/i.test(outcome ?? "")) return "Y"
+  if (/^no$/i.test(outcome ?? "")) return "N"
+  return (outcome ?? "O").toUpperCase().replace(/[^A-Z0-9 ]+/g, " ").trim().split(/\s+/)[0]!.slice(0, 4)
+}
+
+interface UserEventRow {
+  id: string
+  slug: string
+  title: string
+  rule: string
+  resolve_by: number | null
+  outcome: string | null
+  resolved_at: number | null
+}
+interface ForecastRow {
+  id: number
+  target: string
+  probability: number
+  market_price: number | null
+  market_as_of: number | null
+  market_source: string | null
+  thesis_id: string | null
+  note: string | null
+  created_at: number
+}
+interface ThesisRow {
+  id: string
+  title: string
+  statement: string
+  horizon: string | null
+  kill: string | null
+  status: string
+  notes: string
+  created_at: number
+  updated_at: number
+  file_mtime: number | null
+}
+interface ClaimRow {
+  id: string
+  thesis_id: string
+  parent_id: string | null
+  text: string
+  target: string | null
+  position: number
+}
+interface EvidenceRow {
+  id: number
+  thesis_id: string | null
+  claim_id: string | null
+  target: string | null
+  direction: string
+  strength: string
+  summary: string
+  quote: string | null
+  source_url: string | null
+  source_kind: string
+  link_id: number | null
+  seen_at: number
+  added_by: string
+  created_at: number
+}
+
+function toUserEvent(row: UserEventRow): UserEvent {
+  return {
+    id: row.id,
+    slug: row.slug,
+    ticker: `U:${row.slug.toUpperCase()}`,
+    title: row.title,
+    rule: row.rule,
+    resolveBy: row.resolve_by === null ? undefined : new Date(row.resolve_by),
+    outcome: (row.outcome ?? undefined) as UserEvent["outcome"],
+    resolvedAt: row.resolved_at === null ? undefined : new Date(row.resolved_at),
+  }
+}
+function toForecast(row: ForecastRow): Forecast {
+  return {
+    id: row.id,
+    target: row.target,
+    probability: row.probability,
+    marketPrice: row.market_price ?? undefined,
+    marketAsOf: row.market_as_of === null ? undefined : new Date(row.market_as_of),
+    marketSource: row.market_source ?? undefined,
+    thesisId: row.thesis_id ?? undefined,
+    note: row.note ?? undefined,
+    createdAt: new Date(row.created_at),
+  }
+}
+function toClaim(row: ClaimRow): Claim {
+  return {
+    id: row.id,
+    thesisId: row.thesis_id,
+    parentId: row.parent_id ?? undefined,
+    text: row.text,
+    target: row.target ?? undefined,
+    position: row.position,
+  }
+}
+function toEvidence(row: EvidenceRow): Evidence {
+  return {
+    id: row.id,
+    thesisId: row.thesis_id ?? undefined,
+    claimId: row.claim_id ?? undefined,
+    target: row.target ?? undefined,
+    direction: row.direction as Direction,
+    strength: row.strength as Strength,
+    summary: row.summary,
+    quote: row.quote ?? undefined,
+    sourceUrl: row.source_url ?? undefined,
+    sourceKind: row.source_kind as Evidence["sourceKind"],
+    linkId: row.link_id ?? undefined,
+    seenAt: new Date(row.seen_at),
+    addedBy: row.added_by,
+    createdAt: new Date(row.created_at),
+  }
+}
+
+/** A web source has to be the page that says it, so the trader can check it. */
+function requireArticle(url?: string) {
+  if (!url) throw new Error("a web source needs its url")
+  const parsed = URL.parse(url)
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) throw new Error(`not a web address: ${url}`)
+  if (parsed.pathname.replace(/\/+$/, "") === "") throw new Error(`${url} is a home page; give the address of the article itself`)
+  if (/(^|\.)(google|bing|duckduckgo|yahoo)\.[a-z.]+$/.test(parsed.hostname) && /search|rss|\/url$/.test(parsed.pathname + parsed.search))
+    throw new Error(`${url} is a search page; give the address of the article itself`)
+}

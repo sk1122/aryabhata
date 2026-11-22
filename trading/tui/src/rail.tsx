@@ -1,4 +1,4 @@
-import { price, signedUsd, usd, type PortfolioData } from "@aryabhata/functions"
+import { price, signedUsd, usd, type ExploredData, type PortfolioData } from "@aryabhata/functions"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import { For, onCleanup, onMount, Show } from "solid-js"
 import { Clickable, clip } from "./widgets"
@@ -9,7 +9,10 @@ import { Clickable, clip } from "./widgets"
  */
 export function Rail(props: {
   book?: PortfolioData
+  theses?: { id: string; title: string; status: string }[]
   focus?: { ticker: string; price?: number }
+  /** This chat's exploration; the rail shows one line, and only when there is one. */
+  explored?: ExploredData
   width: number
   theme: ResolvedTheme
   run: (name: string, input?: string) => void
@@ -61,6 +64,24 @@ export function Rail(props: {
       </Show>
       <box height={1} />
       {rule()}
+      <text fg={props.theme.text.muted}>Theses</text>
+      <Show
+        when={(props.theses ?? []).filter((t) => t.status !== "closed").length > 0}
+        fallback={<text fg={props.theme.text.faint}>None yet. The desk offers one when a view takes shape.</text>}
+      >
+        <For each={(props.theses ?? []).filter((t) => t.status !== "closed").slice(0, 6)}>
+          {(t) => (
+            <Clickable theme={props.theme} onClick={() => props.run("thesis", t.id)}>
+              <text wrapMode="none">
+                <span style={{ fg: props.theme.text.base }}>{clip(t.title, inner() - (t.status === "draft" ? 7 : 0))}</span>
+                <span style={{ fg: props.theme.text.feedback.warning.base }}>{t.status === "draft" ? " draft" : ""}</span>
+              </text>
+            </Clickable>
+          )}
+        </For>
+      </Show>
+      <box height={1} />
+      {rule()}
       <text fg={props.theme.text.muted}>Looking at</text>
       <Show when={props.focus} fallback={<text fg={props.theme.text.faint}>Nothing yet. /search to start.</text>}>
         {(focus) => (
@@ -76,6 +97,28 @@ export function Rail(props: {
           </Clickable>
         )}
       </Show>
+      <Show when={props.explored && props.explored.branches.length > 0}>
+        <box height={1} />
+        {rule()}
+        <Clickable theme={props.theme} onClick={() => props.run("explored")}>
+          <box flexDirection="column">
+            <text fg={props.theme.text.muted}>This chat explored</text>
+            <text fg={props.theme.text.base} wrapMode="none">
+              {clip(
+                [
+                  `✓ ${count(props.explored!, "explored")}`,
+                  `○ ${count(props.explored!, "open")}`,
+                  `✕ ${count(props.explored!, "ruled_out")}`,
+                  props.explored!.branches.some((b) => b.stale) ? `${props.explored!.branches.filter((b) => b.stale).length} moved` : "",
+                ]
+                  .filter(Boolean)
+                  .join("  "),
+                inner(),
+              )}
+            </text>
+          </box>
+        </Clickable>
+      </Show>
       <box flexGrow={1} />
       {rule()}
       <For each={["search", "portfolio"]}>
@@ -88,3 +131,5 @@ export function Rail(props: {
     </box>
   )
 }
+
+const count = (explored: ExploredData, state: string) => explored.branches.filter((b) => b.state === state).length

@@ -1,3 +1,19 @@
-export { World, FRESHNESS, type Freshness, type Listed, type WorldOptions } from "./world"
+export { World, FRESHNESS, type Freshness, type Listed, type StoredGroup, type WorldOptions } from "./world"
+export { Research, clean, type Activity, type Branch, type BranchState, type Effect, type LinkStatus, type MapLink, type MapNode, type Note } from "./research"
 export { tickerBase, outcomeCode, freeBase } from "./ticker"
 export { SCHEMA_VERSION } from "./schema"
+export {
+  parseThesisFile,
+  slugify,
+  Views,
+  type Claim,
+  type Direction,
+  type Evidence,
+  type Forecast,
+  type Record,
+  type Scored,
+  type Strength,
+  type Thesis,
+  type ThesisStatus,
+  type UserEvent,
+} from "./views"

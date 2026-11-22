@@ -27,6 +27,8 @@ export interface FnInput {
   instrumentId?: string
   /** Remaining arguments after the ticker. */
   args: string[]
+  /** The chat the command runs in, when there is one. */
+  sessionID?: string
 }
 
 /** What a function returns before the runner adds its name and the new focus. */

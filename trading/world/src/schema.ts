@@ -7,7 +7,7 @@
  * Quotes, books and position snapshots are appended, never overwritten, so
  * "what was the price when I made this forecast?" always has an answer.
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 3
 
 export const DDL = `
 create table if not exists meta (key text primary key, value text not null);
@@ -137,9 +137,167 @@ create table if not exists alias (
   target text not null
 );
 
+create table if not exists user_event (
+  id text primary key,
+  slug text not null unique,
+  title text not null,
+  rule text not null,
+  resolve_by integer,
+  outcome text,
+  resolved_at integer,
+  created_at integer not null
+);
+
+create table if not exists thesis (
+  id text primary key,
+  title text not null,
+  statement text not null,
+  horizon text,
+  kill text,
+  status text not null,
+  notes text not null default '',
+  created_at integer not null,
+  updated_at integer not null,
+  -- When the thesis file was last written by the harness, so an edit made elsewhere can be told apart.
+  file_mtime integer
+);
+
+create table if not exists thesis_market (
+  thesis_id text not null,
+  target text not null,
+  primary key (thesis_id, target)
+);
+
+create table if not exists claim (
+  id text primary key,
+  thesis_id text not null,
+  parent_id text,
+  text text not null,
+  target text,
+  position integer not null,
+  created_at integer not null
+);
+
+-- A probability on an event at a moment, with the market's price at that same moment. Never edited.
+create table if not exists forecast (
+  id integer primary key autoincrement,
+  target text not null,
+  probability real not null,
+  market_price real,
+  market_as_of integer,
+  market_source text,
+  thesis_id text,
+  note text,
+  created_at integer not null
+);
+create index if not exists forecast_target on forecast (target, created_at);
+create trigger if not exists forecast_no_update before update on forecast
+  begin select raise(abort, 'forecasts are append-only'); end;
+create trigger if not exists forecast_no_delete before delete on forecast
+  begin select raise(abort, 'forecasts are append-only'); end;
+
+-- A dated, sourced item for or against a claim. Never edited.
+create table if not exists evidence (
+  id integer primary key autoincrement,
+  thesis_id text,
+  claim_id text,
+  target text,
+  direction text not null,
+  strength text not null,
+  summary text not null,
+  quote text,
+  source_url text,
+  source_kind text not null,
+  seen_at integer not null,
+  added_by text not null,
+  created_at integer not null
+);
+create index if not exists evidence_claim on evidence (claim_id);
+create index if not exists evidence_thesis on evidence (thesis_id);
+create trigger if not exists evidence_no_update before update on evidence
+  begin select raise(abort, 'evidence is append-only'); end;
+create trigger if not exists evidence_no_delete before delete on evidence
+  begin select raise(abort, 'evidence is append-only'); end;
+
 create table if not exists focus (
   session_id text primary key,
   instrument_id text not null,
   updated_at integer not null
 );
+
+-- Related markets a venue lists together (a date ladder, a price ladder, the options of one decision).
+create table if not exists market_group (
+  id text primary key,
+  venue text not null,
+  title text not null,
+  exclusive integer not null,
+  volume real,
+  volume_24h real,
+  fetched_at integer not null
+);
+
+create table if not exists group_member (
+  group_id text not null,
+  event_id text not null,
+  label text,
+  primary key (group_id, event_id)
+);
+create index if not exists group_member_event on group_member (event_id);
+
+-- What the agents have learned about a market, a group or a driver: dated lines, newest last.
+create table if not exists note (
+  target text primary key,
+  body text not null,
+  updated_at integer not null
+);
+
+-- The causal map: markets and real-world drivers, and how one moves another.
+create table if not exists map_node (
+  id text primary key,
+  kind text not null,
+  title text not null,
+  created_at integer not null
+);
+
+create table if not exists map_link (
+  id integer primary key autoincrement,
+  from_node text not null,
+  to_node text not null,
+  effect text not null,
+  strength text not null,
+  why text not null,
+  -- proposed by an agent; accepted when the trader saves a thesis that rests on it; retired when it stops holding.
+  status text not null,
+  reason text,
+  created_by text not null,
+  created_at integer not null,
+  updated_at integer not null,
+  unique (from_node, to_node)
+);
+
+-- One chat's exploration: the possibilities it opened, explored and ruled out.
+create table if not exists branch (
+  id integer primary key autoincrement,
+  session_id text not null,
+  parent_id integer,
+  title text not null,
+  target text,
+  state text not null,
+  reason text,
+  price_at real,
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists branch_session on branch (session_id);
+
+-- What the trader did in a chat (opened a market, recorded a forecast), told to the agent once.
+create table if not exists activity (
+  id integer primary key autoincrement,
+  session_id text not null,
+  fn text not null,
+  input text,
+  notice text not null,
+  at integer not null
+);
+create index if not exists activity_session on activity (session_id, at);
 `

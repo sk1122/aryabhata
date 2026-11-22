@@ -1,10 +1,20 @@
-import { defaultRegistry, price, type PortfolioData, type Result, type SearchData } from "@aryabhata/functions"
+import {
+  defaultRegistry,
+  price,
+  type ExploredData,
+  type MarketData,
+  type PortfolioData,
+  type Result,
+  type SearchData,
+  type ThesisListData,
+} from "@aryabhata/functions"
 import { Definition } from "@aryabhata/plugin/rpc"
 import { Plugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show } from "solid-js"
 import { Rail } from "./rail"
+import { open, summary } from "./research"
 import { Clickable, clip, RANGES, Widget } from "./widgets"
 
 const PANEL = "aryabhata.market"
@@ -12,11 +22,17 @@ const MARKETS_CHAT = "Markets"
 const HISTORY = 30
 const BOOK_REFRESH_MS = 60_000
 
-/** The views a market can be shown in, as panel tabs and keys. */
+/**
+ * The views a market can be shown in, as panel tabs and keys. Event appears when the market is one of
+ * several in an event; Map when the causal map has links that touch it.
+ */
 const VIEWS = [
   { fn: "market", label: "Overview", key: "o" },
   { fn: "chart", label: "Chart", key: "c" },
   { fn: "book", label: "Book", key: "b" },
+  { fn: "event", label: "Event", key: "e", when: "group" },
+  { fn: "view", label: "My view", key: "v" },
+  { fn: "map", label: "Map", key: "m", when: "map" },
 ] as const
 
 interface History {
@@ -25,21 +41,30 @@ interface History {
   /** Ticker of the market the chat is looking at, for the status bar and the view tabs. */
   ticker?: string
   price?: number
+  /** Whether the market in focus belongs to an event, and has links on the map: which tabs to show. */
+  group?: boolean
+  map?: boolean
 }
 
 /**
  * TUI half of the trading plugin.
  * - Slash commands run on the server through the trading RPC, so the TUI and the agent tools read one store.
  * - Results open in the session side panel, which keeps a back/forward history, view tabs and clickable rows.
- * - Each result is also added to the chat as a synthetic message, so the agent knows what the trader looked at.
+ * - What the trader did is logged on the server and reaches the desk in its context, not as chat lines.
  */
 export default Plugin.define({
   id: "aryabhata.trading",
   setup(context) {
     const rpc = context.client.rpc(Definition)
-    const [state, setState] = context.storage.memory<{ sessions: Record<string, History>; book?: PortfolioData }>(
+    const [state, setState] = context.storage.memory<{
+      sessions: Record<string, History>
+      book?: PortfolioData
+      theses?: ThesisListData
+      /** Each chat's exploration, for the rail's one line. */
+      explored: Record<string, ExploredData>
+    }>(
       "aryabhata.trading",
-      { initial: { sessions: {} } },
+      { initial: { sessions: {}, explored: {} } },
     )
     const history = (sessionID: string) => state.sessions[sessionID]
     const current = (sessionID: string) => {
@@ -53,14 +78,38 @@ export default Plugin.define({
      */
     /** The book for the rail. Read quietly: it is not added to any chat. */
     const refreshBook = () =>
-      call(() => rpc.run({ name: "portfolio" }, locationOf())).then(
+      Promise.all([
+        call(() => rpc.run({ name: "portfolio" }, locationOf())).then(
+          (result) =>
+            setState((draft) => {
+              draft.book = (result as Result).data as PortfolioData
+            }),
+          () => undefined,
+        ),
+        call(() => rpc.run({ name: "thesis" }, locationOf())).then(
+          (result) =>
+            setState((draft) => {
+              draft.theses = (result as Result).data as ThesisListData
+            }),
+          () => undefined,
+        ),
+      ])
+
+    /** The chat's exploration, read quietly for the rail. */
+    const refreshExplored = (sessionID: string) =>
+      call(() => rpc.run({ name: "explored", sessionID, quiet: true }, locationOf(sessionID))).then(
         (result) =>
           setState((draft) => {
-            draft.book = (result as Result).data as PortfolioData
+            draft.explored[sessionID] = (result as Result).data as ExploredData
           }),
         () => undefined,
       )
 
+    /**
+     * Runs a command and shows its result in the panel. What the trader did reaches the desk through its
+     * context on the next message, not as lines in the chat. Typed commands keep the keyboard in the
+     * prompt; picking from a list or clicking in the panel moves it to the panel, where Esc goes back.
+     */
     const run = async (name: string, input?: string, from: { sessionID?: string; panel?: boolean } = {}) => {
       // A bare /search asks what to look for.
       if (name === "search" && !input) {
@@ -75,19 +124,9 @@ export default Plugin.define({
       if (!open && result.focus) await call(() => rpc.focus({ sessionID, instrumentId: result.focus! }, locationOf(sessionID)))
       record(sessionID, result)
       context.ui.panel.open(PANEL)
-      // Keep typing in the chat unless the trader is working in the panel.
-      if (!from.panel) context.keymap.dispatch("pane.focus.left")
+      context.keymap.dispatch(from.panel ? "pane.focus.right" : "pane.focus.left")
       if (name === "search" && !from.panel) void pick(result.data as SearchData, sessionID)
-      if (name === "account" || name === "portfolio") void refreshBook()
-      void context.client.session
-        .synthetic({
-          sessionID,
-          text: `[/${name}${input ? ` ${input}` : ""}]\n${result.text}`,
-          description: result.notice,
-          metadata: { source: "aryabhata", fn: result.fn },
-          resume: false,
-        })
-        .catch(() => undefined)
+      if (["account", "portfolio", "thesis", "claim"].includes(name)) void refreshBook()
       return result
     }
 
@@ -102,11 +141,20 @@ export default Plugin.define({
         const entry = (draft.sessions[sessionID] ??= { results: [], index: -1 })
         entry.results = [...entry.results.slice(0, entry.index + 1), result].slice(-HISTORY)
         entry.index = entry.results.length - 1
-        const data = result.data as { ticker?: string; quote?: { mid?: number }; last?: number; mid?: number }
+        const data = result.data as { ticker?: string; quote?: { mid?: number }; last?: number; mid?: number; market?: number; marketPrice?: number }
         if (data.ticker) {
+          if (data.ticker !== entry.ticker) {
+            entry.group = undefined
+            entry.map = undefined
+          }
           entry.ticker = data.ticker
-          entry.price = data.quote?.mid ?? data.last ?? data.mid ?? entry.price
+          entry.price = data.quote?.mid ?? data.last ?? data.mid ?? data.market ?? data.marketPrice ?? entry.price
         }
+        if (result.fn === "market") {
+          entry.group = Boolean((result.data as MarketData).group)
+          entry.map = (result.data as MarketData).mapLinks > 0
+        }
+        if (result.fn === "event") entry.group = true
       })
 
     const step = (sessionID: string, by: number) =>
@@ -116,20 +164,36 @@ export default Plugin.define({
         entry.index = Math.min(entry.results.length - 1, Math.max(0, entry.index + by))
       })
 
-    /** A picker over the search results; choosing one opens it. */
+    /**
+     * A picker over the search results, one row per event. Choosing a one-market event opens the market;
+     * any other opens the event card. The last row always searches Polymarket again with what was typed,
+     * so a filter that matches nothing is never a dead end.
+     */
     const pick = async (data: SearchData, sessionID: string) => {
-      if (data.markets.length === 0) return
-      const chosen = await context.ui.dialog.select({
-        title: `Markets for “${data.query}”`,
-        placeholder: "Filter",
-        options: data.markets.map((market) => ({
-          title: `${price(market.outcomes.find((o) => o.ticker === market.ticker)?.mid).padStart(6)}  ${market.title}`,
-          value: market.ticker,
-          description: market.outcomes.map((o) => `${o.outcome ?? "?"} ${price(o.mid)}`).join(" · "),
-          footer: market.ticker.replace(/\.[A-Z0-9]+$/, ""),
-        })),
+      type Choice = { group: number } | { again: string }
+      const options = data.groups.map((group, index) => ({
+        title: group.title,
+        value: { group: index } as Choice,
+        description: summary(group.rows, group.shape),
+        footer: group.rows.length > 1 ? `${group.rows.length} markets` : undefined,
+      }))
+      const again = (query: string) => ({
+        title: query.trim() ? `Search Polymarket for “${query.trim()}”` : "Search again…",
+        value: { again: query.trim() } as Choice,
       })
-      if (chosen) await tryRun("market", chosen, { sessionID })
+      const chosen = await context.ui.dialog.select<Choice>({
+        title: data.groups.length ? `Events for “${data.query}”` : `Nothing open matches “${data.query}”`,
+        placeholder: "Filter, or type new words",
+        options: [...options, again("")],
+        search: (query, all) => {
+          const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+          const matches = all.filter((o) => "group" in o.value && words.every((w) => `${o.title} ${o.description ?? ""}`.toLowerCase().includes(w)))
+          return [...matches, again(query)]
+        },
+      })
+      if (!chosen) return context.keymap.dispatch("pane.focus.left")
+      if ("again" in chosen) return tryRun("search", chosen.again || undefined, { sessionID })
+      open({ run: (name, input) => void tryRun(name, input, { sessionID, panel: true }) }, data.groups[chosen.group]!)
     }
 
     /** The most recent Markets chat, or a new one. */
@@ -138,7 +202,8 @@ export default Plugin.define({
         .list()
         .filter((s) => s.title === MARKETS_CHAT && !s.parentID && !s.time.archived)
         .sort((a, b) => b.time.updated - a.time.updated)[0]
-      const sessionID = existing?.id ?? (await context.client.session.create({ title: MARKETS_CHAT })).id
+      const sessionID =
+        existing?.id ?? (await context.client.session.create({ title: MARKETS_CHAT, location: { directory: context.data.location.default().directory } })).id
       context.ui.router.navigate({ type: "session", sessionID })
       return sessionID
     }
@@ -210,10 +275,16 @@ export default Plugin.define({
       render: (input) => (
         <Rail
           book={state.book}
+          theses={state.theses?.theses}
+          explored={state.explored[input.sessionID]}
           onMount={() => {
             // Load the book only while a rail is on screen, and keep it fresh while it stays.
             void refreshBook()
-            const timer = setInterval(() => void refreshBook(), BOOK_REFRESH_MS)
+            void refreshExplored(input.sessionID)
+            const timer = setInterval(() => {
+              void refreshBook()
+              void refreshExplored(input.sessionID)
+            }, BOOK_REFRESH_MS)
             return () => clearInterval(timer)
           }}
           focus={
@@ -262,6 +333,7 @@ function Panel(props: {
   const height = () => Math.max(12, dimensions().height - 6)
   const ticker = () => props.entry.ticker
   const isView = () => VIEWS.some((v) => v.fn === props.result.fn)
+  const views = () => VIEWS.filter((v) => !("when" in v) || props.entry[v.when])
   const canBack = () => props.entry.index > 0
   const canForward = () => props.entry.index < props.entry.results.length - 1
   const chartRange = () => (props.result.data as { range?: string }).range ?? "1w"
@@ -272,11 +344,12 @@ function Panel(props: {
     commands: [
       { title: "Back", group: "Markets", bind: "left,h", run: () => props.step(-1) },
       { title: "Forward", group: "Markets", bind: "right,l", run: () => props.step(1) },
+      { title: "Back to chat", group: "Markets", bind: "escape", run: () => props.context.keymap.dispatch("pane.focus.left") },
       ...VIEWS.map((view) => ({
         title: view.label,
         group: "Markets",
         bind: view.key,
-        enabled: () => Boolean(ticker()),
+        enabled: () => Boolean(ticker()) && views().includes(view),
         run: () => props.run(view.fn, view.fn === "chart" ? `${ticker()} ${chartRange()}` : ticker()),
       })),
       ...RANGES.map((range, i) => ({
@@ -306,7 +379,7 @@ function Panel(props: {
       </box>
       <Show when={ticker() && isView()}>
         <box flexDirection="row" gap={1}>
-          <For each={VIEWS}>
+          <For each={views()}>
             {(view) => (
               <Clickable
                 theme={theme}
@@ -336,7 +409,7 @@ function Panel(props: {
       <text fg={theme.text.faint} wrapMode="none">
         {clip(
           props.input.focused
-            ? "←/→ history · o c b views · 1-4 range · p portfolio · r refresh"
+            ? `${ticker() && isView() ? `${views().map((v) => v.key).join(" ")} views · 1-4 range · ` : ""}←/→ history · r refresh · esc back to chat`
             : `Click rows and tabs${focusKey() ? ` · ${focusKey()} for keys` : ""}`,
           width(),
         )}

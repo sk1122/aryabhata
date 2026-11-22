@@ -60,6 +60,14 @@ adds each result to the chat as a synthetic message.
 
 Planned: the TUI crash screen still offers to file an issue on upstream opencode's GitHub.
 
+## Research desk (step 5)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/tui/src/util/permission.ts`, `routes/session/permission.tsx` | A `thesis` permission renders as a thesis card with **Save thesis** / **Not now** | The desk asks before saving a view, with the same buttons as a file edit |
+| `packages/tui/src/component/prompt/autocomplete.tsx` | A command typed out in full runs on the first Enter; `suggested` commands rank higher while filtering | No double Enter; `/s` finds `/search` first |
+| `packages/core/src/tool/plugin/websearch.ts` | First web search uses the available providers without the consent form (form code removed) | The researcher must not stop on a setup question |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |
@@ -76,6 +84,7 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/test/fixture/app.ts`, `packages/tui/test/session-wheel-focus.test.tsx` | Config disables `aryabhata.trading` | Engine UI tests run without the trading plugin's rail and RPC; `trading/tui` tests cover it |
 | `packages/tui/test/{app-lifecycle,cli/tui/dialog-mcp,cli/tui/dialog-select,cli/tui/theme-mode,component/dialog-update,context/theme}.test.tsx` | Expect the Aryabhata name and default theme | Branding |
 | `packages/cli/test/{updater-install,pair-remote-consent,mini,acp/session,acp/error}.test.ts` | Expect the Aryabhata name | Branding |
+| `packages/core/test/tool-websearch.test.ts` | Consent-form tests replaced by "searches without asking"; the choose and disable form tests removed | The form is gone |
 
 Our own tests: `packages/core/test/aryabhata-agents.test.ts`, `packages/core/test/aryabhata-fork.test.ts`,
 `packages/cli/src/services/aryabhata-updater.test.ts`.

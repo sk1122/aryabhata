@@ -185,7 +185,8 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                       fg={
                         props.request.action === "shell" ||
                         props.request.action === "subagent" ||
-                        props.request.action === "task"
+                        props.request.action === "task" ||
+                        props.request.action === "thesis"
                           ? theme.text.base
                           : theme.text.muted
                       }
@@ -201,7 +202,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             <box flexDirection="column" gap={0}>
               <box flexDirection="row" gap={1} flexShrink={0}>
                 <text fg={theme.text.feedback.warning.base}>{"△"}</text>
-                <text fg={theme.text.base}>Permission required</text>
+                <text fg={theme.text.base}>{props.request.action === "thesis" ? "Save this view?" : "Permission required"}</text>
               </box>
               <Show when={props.request.action !== "shell" && current.title}>
                 <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
@@ -230,7 +231,9 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                 </Show>
               )}
               options={
-                props.request.save?.length
+                props.request.action === "thesis"
+                  ? { once: "Save thesis", reject: "Not now" }
+                  : props.request.save?.length
                   ? {
                       once: permissionOptionLabel("once"),
                       always: permissionOptionLabel("always"),
