@@ -1,4 +1,5 @@
 import type { World } from "@aryabhata/world"
+import { killText } from "./cards"
 
 /**
  * What the left-column pages show: a thesis, Portfolio's Holdings and Record views. Plain JSON
@@ -27,6 +28,7 @@ async function thesisPage(world: World, id: string) {
     const position = positions.find((p) => p.instrumentId === instrumentId && !p.settled)
     return {
       instrumentId,
+      eventId: listed?.eventId ?? undefined,
       ticker: listed?.ticker,
       question: listed ? String(listed.terms.question ?? listed.name) : instrumentId,
       yes: quote?.mid ?? quote?.last,
@@ -46,7 +48,7 @@ async function thesisPage(world: World, id: string) {
       id: thesis.id,
       title: thesis.title,
       status: thesis.status,
-      kill: thesis.kill,
+      kill: thesis.kill ? killText(thesis.kill) : undefined,
       horizon: thesis.horizon,
       body: thesis.notes,
       file: thesis.file,
@@ -91,6 +93,19 @@ async function holdings(world: World) {
       thesis: o.thesisId ? (theses.get(o.thesisId) ?? o.thesisId) : undefined,
     })),
   ]
+  const markets = (await world.paper.pnlByMarket())
+    .toSorted((a, b) => b.lastAt - a.lastAt)
+    .map((m) => ({
+      ticker: world.storedTicker(m.instrumentId)?.ticker,
+      question: questionOf(world, m.instrumentId),
+      side: outcomeOf(world, m.instrumentId),
+      status: m.status,
+      payout: m.payout,
+      open: m.open,
+      realised: m.realised,
+      total: m.open === undefined ? undefined : m.open + m.realised,
+      trades: m.trades,
+    }))
   return {
     page: "holdings" as const,
     account: "paper" as const,
@@ -98,8 +113,11 @@ async function holdings(world: World) {
     cash: book.cash,
     today: book.equity - book.dayStartEquity,
     sinceStart: book.pnl,
+    open: markets.reduce((sum, m) => sum + (m.open ?? 0), 0),
+    realised: markets.reduce((sum, m) => sum + m.realised, 0),
     limits: measure,
     rows,
+    markets,
   }
 }
 

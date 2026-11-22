@@ -20,7 +20,7 @@ const Scope = Schema.Union([
 /** What changed, so the TUI refreshes only the tab or page that shows it. */
 const Changed = Schema.Struct({
   sessionID: Schema.optional(Schema.String),
-  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases"]),
+  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases", "home"]),
 })
 
 const Command = Schema.Struct({

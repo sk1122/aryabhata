@@ -1,4 +1,5 @@
 import type { Listed, World } from "@aryabhata/world"
+import { killText } from "./cards"
 
 /**
  * What each tab of the right panel shows, for one scope: a chat, the chats of a study, or a thesis.
@@ -23,7 +24,9 @@ const WEEK = 7 * 24 * 60 * 60 * 1000
 const MOVED = 0.03
 
 export async function readTab(world: World, input: TabInput) {
-  if (input.tab === "markets") return input.open ? marketDetail(world, input.open) : markets(world, input)
+  // A market opened from search arrives as a ticker; the panel works in event ids.
+  if (input.tab === "markets" && input.open) return marketDetail(world, world.storedTicker(world.resolve(input.open) ?? "")?.eventId ?? input.open)
+  if (input.tab === "markets") return markets(world, input)
   if (input.tab === "theses") return theses(world, input)
   if (input.tab === "routes") return routes(world, input)
   if (input.tab === "evidence") return evidence(world, input)
@@ -121,7 +124,7 @@ async function theses(world: World, input: TabInput) {
           pnl: pnl.trades ? pnl.open + pnl.realised : undefined,
           trades: pnl.trades,
           markets: t.markets.length,
-          kill: t.kill,
+          kill: t.kill ? killText(t.kill) : undefined,
           closedReason: t.closedReason,
           closedAt: t.status === "closed" ? t.updatedAt.toISOString() : undefined,
         }
@@ -136,7 +139,7 @@ async function theses(world: World, input: TabInput) {
       pnl: undefined,
       trades: 0,
       markets: d.markets.length,
-      kill: d.kill,
+      kill: d.kill ? killText(d.kill) : undefined,
       closedReason: undefined,
       closedAt: undefined,
       sessionID: d.sessionID,

@@ -83,6 +83,8 @@ export type PromptProps = {
   placeholders?: {
     normal?: string[]
     shell?: string[]
+    /** aryabhata: a plain hint shown after "Ask anything…" instead of a quoted example. */
+    hint?: string
   }
 }
 
@@ -1617,6 +1619,9 @@ export function Prompt(props: PromptProps) {
         if (!shell().length) return undefined
         return `Run a command… "${shell()[store.placeholder % shell().length]}"`
       }
+      // aryabhata: the trader's home says how to start when no model is set yet.
+      if (props.placeholders?.hint && local.model.catalogReady && !local.model.selection()) return "No model yet · /connect"
+      if (props.placeholders?.hint) return `Ask anything… ${props.placeholders.hint}`
       if (!list().length) return undefined
       return `Ask anything… "${list()[store.placeholder % list().length]}"`
     })()

@@ -101,6 +101,15 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | --- | --- | --- |
 | `packages/theme/src/tui/schema.ts`, `expand.ts`, `types.ts` | New optional theme role `text.link` (text that opens something when clicked); a theme without one uses its interactive accent (`text.formfield.$selected`) | Market names, sources and "open full transcript" are links; no existing role meant that. Checked: aryabhata dark and light, a v1 theme (Dracula) and a custom theme that sets it |
 
+## New screens, phases 4 and 5 (pages and cards)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/plugin/src/tui/context.ts`, `packages/tui/src/plugin/api.tsx` | `markdown.syntax()` gives plugins the theme's syntax styles; new slot `home.body` with `setActive` | The thesis page renders its Markdown document; home shows the desk's briefing and chats above the prompt |
+| `packages/tui/src/routes/home.tsx` | While a plugin reports `home.body` active, home shows that slot and puts the prompt across the bottom, with the hint "starts a new chat in <folder>" | Screen 8 and first run (screen 13) |
+| `packages/tui/src/component/prompt/index.tsx` | `placeholders.hint`: a plain hint after "Ask anything…" instead of a quoted example; with no model set yet it reads "No model yet · /connect" | Home's prompt says where a new chat goes |
+| `packages/tui/src/routes/session/trade-card.tsx` (new), `permission.tsx` | An `order` or `thesis` permission whose metadata carries a `card` is drawn as that card: head, sections of rows, quoted rules, Markdown. Cancel / Not now come first and are selected; the thesis card adds Edit first, which opens `$VISUAL`/`$EDITOR` and replies with the edited file; tall cards grow to the screen and scroll with ↑↓; notes go under values below 80 columns; amber edge for orders, teal for theses | Screens 9, 10 and 16: a reflex Enter changes nothing, and the trader reads the full card before deciding |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |

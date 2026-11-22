@@ -521,6 +521,15 @@ Show the pages that use the left column: thesis, Portfolio (Holdings and Record)
    two lines of text, START WITH WHAT IS MOVING with the 3 starters, and, when no model is set,
    `No model yet · /connect` in the input box.
 
+As built: pages are plugin routes (`thesis`, `portfolio`) that draw their own left column and the panel;
+home's content goes into the engine's new `home.body` slot. Home's briefing and first run's starters
+never hold up the read: the read answers with the last result and the desk writes a newer one in the
+background, then says `home` changed. Movers leave out markets that end within two days (games swing on
+the score). With no model yet, the input reads `No model yet · /connect` and each starter is "Why did this market move today?" over its real market. Keys: `esc` goes back; on Portfolio `tab` switches Holdings and Record; on a thesis
+`ctrl+e` edits. Market names in the thesis document (question or ticker) are Markdown links; a click on one is
+caught by the page and opens that market in the panel, with "‹ back to this thesis". "Trade on this thesis"
+asks how much and starts a chat named after the thesis with that order, so it reaches the desk's order card.
+
 ### End-to-end check
 
 Do this check after the phase is complete.
@@ -571,6 +580,15 @@ Show the order card, the save-thesis card and the Find markets dialog, as on scr
    by event (event title, market count, end date, `N in this chat`), an open event shows its markets with
    Yes price. Keys: ↑↓ move, → show markets, enter adds to this chat (`markChat(..., "trader")`), tab
    opens on the right. It uses the existing event-first search (`/search`).
+
+As built: the cards are data from `trading/functions/src/cards.ts` (`orderCard`, `thesisCard`) drawn by
+the engine's `trade-card.tsx`. `Paper.impact()` gives each limit before and after. "Edit first" replies
+with the edited file as the rejection's message (`EDITED THESIS` then the file); the plugin saves that
+version. The thesis row's `change` (or `t`) opens a picker of active theses; the choice returns as
+`CHANGE THESIS <id>` and the plugin prices and asks again. The panel's Buy Yes / Buy No ask how much and
+put the order to the desk, so every trade uses the same card. Find
+markets is `trading/tui/src/search.tsx`, opened by "Search all markets" and `ctrl+p` → Find markets;
+enter runs the `market` command in the chat, which records the market; tab also opens it in the panel.
 
 ### End-to-end check
 

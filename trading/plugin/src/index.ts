@@ -1,16 +1,17 @@
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, orderLines, orderOutput, readPage, readTab, type Result, runCommand } from "@aryabhata/functions"
+import { defaultRegistry, FnError, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
-import { World } from "@aryabhata/world"
+import { type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
+import type { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Effect, Schedule, Schema, Scope } from "effect"
 import { ensureCases, type Generate } from "./cases"
 import { contextBlock } from "./context"
-import { briefing, starters } from "./home"
+import { briefing, briefingKey, lastBriefing, lastStarters, starters } from "./home"
 import { Definition } from "./rpc"
 
 export { Definition } from "./rpc"
@@ -72,6 +73,8 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       (opened) => Effect.sync(() => opened.close()),
     )
 
+    /** Home and first-run work running in the background, one per key, so reads never pile up jobs. */
+    const homeWork = new Set<string>()
     const generate: Generate = (prompt) => ctx.experimental.generate.text({ prompt }).pipe(Effect.map((result) => result.text))
     const json = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T
 
@@ -123,10 +126,24 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             if (input.page !== "home") return json(yield* Effect.promise(() => readPage(world, { page: input.page as "thesis" | "holdings" | "record", id: input.id })))
             const sessionIDs = [...(input.sessionIDs ?? [])]
             const since = new Date(input.since ?? Date.now() - 24 * 60 * 60 * 1000)
-            const brief = yield* briefing(world, generate, sessionIDs, since).pipe(Effect.orElseSucceed(() => undefined))
             const firstRun = sessionIDs.length === 0 && world.views.theses().length === 0
-            const questions = firstRun ? yield* starters(world, generate).pipe(Effect.orElseSucceed(() => [])) : []
-            return json({ page: "home" as const, briefing: brief, firstRun, starters: questions })
+            // The read never waits for the model: it answers with the last briefing (or starters) and works
+            // out a newer one in the background, then says "home" changed so the TUI reads again.
+            const refresh = (key: string, work: Effect.Effect<unknown, unknown>) =>
+              homeWork.has(key)
+                ? Effect.void
+                : Effect.sync(() => homeWork.add(key)).pipe(
+                    Effect.andThen(() => work),
+                    Effect.ignore,
+                    Effect.ensuring(Effect.sync(() => homeWork.delete(key))),
+                    Effect.andThen(() => changed({ kind: "home" })),
+                    Effect.forkIn(scope),
+                  )
+            const brief = lastBriefing(sessionIDs, since)
+            if (!firstRun && brief === undefined) yield* refresh(briefingKey(sessionIDs, since), briefing(world, generate, sessionIDs, since))
+            const questions = firstRun ? lastStarters() : undefined
+            if (firstRun && questions === undefined) yield* refresh("starters", starters(world, generate))
+            return json({ page: "home" as const, briefing: brief ?? undefined, firstRun, starters: questions ?? [], pending: firstRun ? questions === undefined : brief === undefined })
           }),
         header: () =>
           Effect.gen(function* () {
@@ -143,7 +160,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       .pipe(Effect.orDie)
 
     /** Tells the TUI what changed, so it refreshes only that tab or page. */
-    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" }): Effect.Effect<void> =>
+    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" }): Effect.Effect<void> =>
       registration.events.emit("changed", data).pipe(Effect.ignore)
 
     /** Records that a chat touched a market, with its Yes price the first time. */
@@ -449,34 +466,72 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       editor.add({
         name: "paper_order",
         description:
-          "Propose a paper trade when the trader asks for one. The trader sees an order card with the live fill price, fees, worst case and any limit it breaks, and chooses Place or Cancel. Never call it unless the trader asked to trade.",
+          "Propose a paper trade when the trader asks for one. The trader sees an order card with the live fill price, fees, what it pays either way, the rule that decides the market and the limits after, and chooses Place or Cancel. With limitPrice the order rests until the book reaches that price. Never call it unless the trader asked to trade.",
         input: Schema.Struct({
           ticker: Ticker,
           side: Schema.Literals(["buy", "sell"]),
           shares: Schema.optional(Schema.Number),
           usd: Schema.optional(Schema.Number.annotate({ description: "Dollars to spend, instead of shares" })),
+          limitPrice: Schema.optional(Schema.Number.annotate({ description: "Rest the order at this price (0.01 to 0.99) instead of filling at market" })),
           thesis: Schema.optional(Schema.String.annotate({ description: "Thesis id this trade expresses" })),
         }),
         execute: (input, context) =>
           Effect.gen(function* () {
             const instrumentId = world.views.target(input.ticker)
             if (!instrumentId || instrumentId.startsWith("user:")) return yield* fail(new Error(`unknown market ${input.ticker}`))
-            const order = { instrumentId, side: input.side, shares: input.shares, usd: input.usd, thesisId: input.thesis ? world.views.thesis(input.thesis)?.id : undefined }
-            const preview = yield* Effect.tryPromise({ try: () => world.paper.preview(order), catch: fail })
-            yield* ctx.permission.assert({
-              sessionID: context.sessionID,
-              agent: context.agent,
-              action: "order",
-              resources: [preview.ticker],
-              metadata: { title: `${preview.side === "buy" ? "Buy" : "Sell"} ${preview.ticker}`, lines: orderLines(orderOutput(world, preview, false).data) },
-              source: { type: "tool", messageID: context.messageID, id: context.id },
-            })
+            const limit = input.limitPrice
+            if (limit !== undefined && !(limit > 0 && limit < 1)) return yield* fail(new Error("a limit price is between 0.01 and 0.99"))
+            // A limit order in dollars buys as many shares as the dollars cover at the limit.
+            const shares = limit !== undefined && input.shares === undefined && input.usd !== undefined ? Math.floor(input.usd / limit) : input.shares
+            const order: { instrumentId: string; side: "buy" | "sell"; shares?: number; usd?: number; thesisId?: string } = {
+              instrumentId,
+              side: input.side,
+              shares,
+              usd: limit !== undefined ? undefined : input.usd,
+              thesisId: input.thesis ? world.views.thesis(input.thesis)?.id : undefined,
+            }
+            // The card asks; "change" on its thesis row comes back as a rejection naming the thesis, and
+            // the order is priced again for that thesis and asked again.
+            const ask = (thesisId: string | undefined): Effect.Effect<{ preview: OrderPreview; thesisId?: string }, ToolFailure | Tool.Error> =>
+              Effect.gen(function* () {
+                const preview = yield* Effect.tryPromise({ try: () => world.paper.preview({ ...order, thesisId }), catch: fail })
+                const card = yield* Effect.tryPromise({ try: () => orderCard(world, preview, { limitPrice: limit }), catch: fail })
+                const changed = yield* ctx.permission
+                  .assert({
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    action: "order",
+                    resources: [preview.ticker],
+                    metadata: { title: `${preview.side === "buy" ? "Buy" : "Sell"} ${preview.ticker}`, lines: orderLines(orderOutput(world, preview, false).data), card },
+                    source: { type: "tool", messageID: context.messageID, id: context.id },
+                  })
+                  .pipe(
+                    Effect.as(undefined),
+                    Effect.catch((error) => {
+                      const message = String((error as { message?: unknown }).message ?? "")
+                      return message.startsWith("CHANGE THESIS ") ? Effect.succeed(message.slice("CHANGE THESIS ".length).trim()) : Effect.fail(error)
+                    }),
+                  )
+                if (changed === undefined) return { preview, thesisId: preview.thesisId }
+                return yield* ask(changed === "none" ? undefined : changed)
+              })
+            const asked = yield* ask(order.thesisId)
+            const preview = asked.preview
+            order.thesisId = asked.thesisId
+            markChat(context.sessionID, instrumentId, "desk")
+            if (limit !== undefined) {
+              const rested = yield* Effect.tryPromise({
+                try: () => world.paper.rest({ instrumentId, side: input.side, shares: preview.shares, limitPrice: limit, thesisId: preview.thesisId, by: String(context.agent) }),
+                catch: fail,
+              })
+              yield* changed({ sessionID: context.sessionID, kind: "paper" })
+              return { content: `Limit order #${rested.id} placed (paper): ${rested.side} ${rested.shares} ${preview.ticker} at ${(limit * 100).toFixed(1)}¢ or better. It fills whole when the book reaches that price.` }
+            }
             // The trader saw any breach on the card and chose Place: that is the override.
             const placed = yield* Effect.tryPromise({
               try: () => world.paper.place({ ...order, override: true, by: String(context.agent) }),
               catch: fail,
             })
-            markChat(context.sessionID, instrumentId, "desk")
             yield* changed({ sessionID: context.sessionID, kind: "paper" })
             return { content: orderOutput(world, placed, true).text }
           }),
@@ -512,7 +567,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
                 markets: markets.flatMap((m) => world.storedTicker(m)?.eventId ?? []),
                 body: input.body ?? "",
               })
-            yield* ctx.permission
+            const decision = yield* ctx.permission
               .assert({
               sessionID: context.sessionID,
               agent: context.agent,
@@ -527,29 +582,56 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
                 claims: (input.claims ?? []).map((c) => c.text),
                 links: links.map((l) => `${l.from.title} ${l.effect} ${l.to.title}`),
                 body: input.body,
+                card: thesisCard({
+                  title: input.title,
+                  kill: input.kill,
+                  horizon: input.horizon,
+                  markets: markets.map((m) => {
+                    const listed = world.storedTicker(m)
+                    const quote = world.storedQuote(m)
+                    return { name: listed ? String(listed.terms.question ?? listed.name) : m, yes: quote?.mid ?? quote?.last }
+                  }),
+                  body: input.body ?? "",
+                  file: `theses/${slugify(input.title)}.md`,
+                }),
               },
               source: { type: "tool", messageID: context.messageID, id: context.id },
               })
               .pipe(
-                Effect.tapError(() =>
-                  Effect.sync(() => world.views.settleDraft(draft.id, "dismissed")).pipe(Effect.andThen(changed({ sessionID: context.sessionID, kind: "theses" }))),
-                ),
+                // "Edit first" comes back as a rejection carrying the edited file: save that version.
+                Effect.map(() => undefined),
+                Effect.catch((error) => {
+                  const message = String((error as { message?: unknown }).message ?? "")
+                  const edited = message.startsWith("EDITED THESIS\n") ? parseThesisFile(message.slice("EDITED THESIS\n".length)) : undefined
+                  if (edited) return Effect.succeed(edited)
+                  return Effect.sync(() => world.views.settleDraft(draft.id, "dismissed")).pipe(
+                    Effect.andThen(changed({ sessionID: context.sessionID, kind: "theses" })),
+                    Effect.andThen(Effect.fail(error)),
+                  )
+                }),
               )
+            const final = {
+              title: decision?.title ?? input.title,
+              statement: decision?.statement || input.statement,
+              horizon: decision ? decision.horizon : input.horizon,
+              kill: decision ? decision.kill : input.kill,
+              body: decision?.notes ?? input.body,
+            }
             return yield* Effect.try({
               try: () => {
                 const thesis = world.views.createThesis({
-                  title: input.title,
-                  statement: input.statement,
-                  horizon: input.horizon,
-                  kill: input.kill,
+                  title: final.title,
+                  statement: final.statement,
+                  horizon: final.horizon,
+                  kill: final.kill,
                   markets,
-                  notes: input.body,
+                  notes: final.body,
                 })
                 world.views.settleDraft(draft.id, "saved", thesis.id)
                 for (const c of input.claims ?? [])
                   world.views.addClaim(thesis.id, { text: c.text, target: c.ticker ? world.views.target(c.ticker) : undefined })
                 world.research.accept(links.map((l) => l.id))
-                return { content: `The trader saved the thesis "${thesis.title}" (${thesis.id}).` }
+                return { content: `The trader saved the thesis "${thesis.title}" (${thesis.id})${decision ? " after editing it" : ""}.` }
               },
               catch: fail,
             }).pipe(Effect.tap(() => changed({ sessionID: context.sessionID, kind: "theses" })))

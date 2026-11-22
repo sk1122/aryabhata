@@ -91,13 +91,18 @@ export class PolymarketVenue implements Venue {
   /** The busiest open events of the day, their open markets ranked by how far the price moved in a day. */
   async movers(limit: number) {
     const url = new URL(`${POLYMARKET.gamma}/events`)
-    for (const [key, value] of Object.entries({ active: "true", closed: "false", order: "volume24hr", ascending: "false", limit: "40" }))
+    for (const [key, value] of Object.entries({ active: "true", closed: "false", order: "volume24hr", ascending: "false", limit: "150" }))
       url.searchParams.set(key, value)
     const events = await this.get<GammaEvent[]>(url)
+    // Games and daily price ladders swing on the score or the tape, not on news worth researching.
+    const skip = new Set(["sports", "esports", "games", "recurring"])
     return events
+      .filter((event) => !(event.tags ?? []).some((tag) => tag.slug && skip.has(tag.slug)))
       .flatMap((event) =>
         (event.markets ?? [])
+          // Games and other markets ending within two days swing on the score, not on news: leave them out.
           .filter((market) => market.closed !== true && typeof market.oneDayPriceChange === "number")
+          .filter((market) => !market.endDate || Date.parse(market.endDate) > Date.now() + 2 * 24 * 60 * 60 * 1000)
           .map((market) => ({ instrument: instruments(market, event)[0], change24h: market.oneDayPriceChange as number })),
       )
       .filter((m): m is { instrument: Instrument; change24h: number } => m.instrument !== undefined)
@@ -393,7 +398,7 @@ interface GammaEvent {
   title: string
   slug: string
   category?: string
-  tags?: { label: string }[]
+  tags?: { label: string; slug?: string }[]
   markets?: GammaMarket[]
   negRisk?: boolean
   closed?: boolean

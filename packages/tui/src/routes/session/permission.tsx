@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Portal, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
-import type { TextareaRenderable } from "@opentui/core"
+import type { RGBA, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTheme, useThemes } from "../../context/theme"
 import type { PermissionReply, PermissionRequest } from "@opencode/client"
 import { SplitBorder } from "../../ui/border"
@@ -16,6 +16,10 @@ import { usePathFormatter } from "../../context/path-format"
 import { SimulationSemantics } from "../../simulation/semantics"
 import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
+import { openEditor } from "../../editor"
+import { TradeCard, thesisFileText, tradeCardOf } from "./trade-card"
+import { useDialog } from "../../ui/dialog"
+import { DialogSelect } from "../../ui/dialog-select"
 
 type PermissionStage = "permission" | "reject"
 
@@ -113,6 +117,8 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
 export function PermissionPrompt(props: { request: PermissionRequest; directory?: string }) {
   const data = useData()
   const toast = useToast()
+  const renderer = useRenderer()
+  const dialog = useDialog()
   const [store, setStore] = createStore({
     stage: "permission" as PermissionStage,
   })
@@ -132,6 +138,20 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
   })
 
   const theme = useTheme()
+
+  /** aryabhata: pick the thesis an order counts toward; the choice goes back as the reply and the card is asked again. */
+  function changeThesis(card: { theses?: { id: string; title: string }[] }) {
+    dialog.replace(() => (
+      <DialogSelect
+        title="Count this order toward"
+        options={[...(card.theses ?? []).map((t) => ({ title: t.title, value: t.id })), { title: "No thesis", value: "none" }]}
+        onSelect={(option) => {
+          dialog.clear()
+          reply("reject", `CHANGE THESIS ${option.value}`)
+        }}
+      />
+    ))
+  }
 
   function reply(value: PermissionReply, message?: string) {
     void data.session.permission
@@ -165,8 +185,16 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             },
             pathFormatter.format,
           )
+          // aryabhata: an order or thesis carrying a card is drawn as that card.
+          const card = tradeCardOf(props.request.metadata)
+          Keymap.createLayer(() => ({
+            mode: "base",
+            commands: card?.theses ? [{ bind: "t", title: "Change the thesis", group: "Permission", run: () => changeThesis(card) }] : [],
+          }))
           const presentationBody = () =>
-            props.request.action === "edit" ? (
+            card ? (
+              <TradeCard card={card} onAction={card.theses ? () => changeThesis(card) : undefined} />
+            ) : props.request.action === "edit" ? (
               <EditBody file={current.file} diff={current.diff} patch={current.patch} />
             ) : props.request.action === "external_directory" ? (
               <Show when={current.lines.length > 0}>
@@ -200,7 +228,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               </box>
             )
 
-          const header = () => (
+          const header = () => card ? <box height={0} /> : (
             <box flexDirection="column" gap={0}>
               <box flexDirection="row" gap={1} flexShrink={0}>
                 <text fg={theme.text.feedback.warning.base}>{"△"}</text>
@@ -236,11 +264,16 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                   </box>
                 </Show>
               )}
+              tall={Boolean(card)}
+              accent={card?.accent === "order" ? theme.text.feedback.warning.base : card ? theme.text.link : undefined}
               options={
+                // aryabhata: the safe choice comes first and is selected, so a reflex Enter changes nothing.
                 props.request.action === "thesis"
-                  ? { once: "Save thesis", reject: "Not now" }
+                  ? card
+                    ? { reject: "Not now", once: "Save thesis", edit: "Edit first" }
+                    : { reject: "Not now", once: "Save thesis" }
                   : props.request.action === "order"
-                  ? { once: "Place", reject: "Cancel" }
+                  ? { reject: "Cancel", once: card ? "Place paper order" : "Place" }
                   : props.request.save?.length
                   ? {
                       once: permissionOptionLabel("once"),
@@ -252,6 +285,16 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               escapeKey="reject"
               fullscreen
               onSelect={(option) => {
+                if (option === "edit") {
+                  // aryabhata: open the draft in the trader's editor; a changed file goes back as the reply.
+                  const before = thesisFileText(props.request.metadata ?? {})
+                  void openEditor({ value: before, renderer })
+                    .then((after) => {
+                      if (after && after.trim() !== before.trim()) reply("reject", `EDITED THESIS\n${after}`)
+                    })
+                    .catch((error: unknown) => toast.error(error))
+                  return
+                }
                 if (option === "always") {
                   reply("always")
                   return
@@ -427,6 +470,10 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   options: T
   escapeKey?: keyof T
   fullscreen?: boolean
+  /** aryabhata: a card taller than the usual prompt: it grows to the screen and its body scrolls with ↑↓. */
+  tall?: boolean
+  /** aryabhata: the colour of the card's left edge (amber for orders, teal for theses). */
+  accent?: RGBA
   onSelect: (option: keyof T) => void
 }) {
   const theme = useTheme()
@@ -502,11 +549,18 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
         run: () => props.onSelect(store.selected),
       },
       ...(props.escapeKey ? [{ bind: "escape", title: "Reject permission", group: group(), run: dismiss }] : []),
+      ...(props.tall
+        ? [
+            { bind: "up", title: "Scroll up", group: group(), run: () => scroll?.scrollBy(-3) },
+            { bind: "down", title: "Scroll down", group: group(), run: () => scroll?.scrollBy(3) },
+          ]
+        : []),
     ],
     bindings: [...(props.escapeKey ? ["app.exit"] : []), ...(props.fullscreen ? ["permission.prompt.fullscreen"] : [])],
   }))
 
   const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
+  let scroll: ScrollBoxRenderable | undefined
   useRenderer()
 
   const content = () => (
@@ -520,13 +574,13 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
       }))}
       backgroundColor={theme.background.raised.base}
       border={["left"]}
-      borderColor={theme.background.action.primary.focused}
+      borderColor={props.accent ?? theme.background.action.primary.focused}
       customBorderChars={SplitBorder.customBorderChars}
       {...(store.expanded
         ? { top: dimensions().height * -1 + 1, bottom: 1, left: 2, right: 2, position: "absolute" }
         : {
             top: 0,
-            maxHeight: 15,
+            maxHeight: props.tall ? Math.max(15, dimensions().height - 6) : 15,
             bottom: 0,
             left: 0,
             right: 0,
@@ -547,7 +601,11 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
             {props.header}
           </box>
         </Show>
-        {typeof props.body === "function" ? props.body(store.selected) : props.body}
+        <Show when={props.tall} fallback={typeof props.body === "function" ? props.body(store.selected) : props.body}>
+          <scrollbox ref={(node: ScrollBoxRenderable) => (scroll = node)} flexGrow={1} minHeight={0} scrollbarOptions={{ visible: false }}>
+            {typeof props.body === "function" ? props.body(store.selected) : props.body}
+          </scrollbox>
+        </Show>
       </box>
       <box
         flexDirection={narrow() ? "column" : "row"}

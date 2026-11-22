@@ -39,6 +39,8 @@ export function Home() {
   // aryabhata: a plugin's right panel beside the home prompt, when the terminal is wide enough for both. The
   // column takes the width of what the plugin draws, so it takes none when nothing is drawn.
   const panelWidth = () => (dimensions().width >= HOME_PANEL_MIN_TERMINAL ? HOME_PANEL_WIDTH : 0)
+  // aryabhata: a plugin drawing home's content (the trading desk's briefing and chats) switches the layout.
+  const [body, setBody] = createSignal(false)
   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
   const currentLocation = () => route.location ?? data.location.default()
   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
@@ -87,6 +89,24 @@ export function Home() {
   return (
     <>
       <box flexGrow={1} minHeight={0} flexDirection="row">
+      <Show when={body()}>
+        <box flexGrow={1} minWidth={0} flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <box flexGrow={1} minHeight={0} flexDirection="column">
+            <Slot path="home.body" input={{ active: true, setActive: setBody }} />
+          </box>
+          <box width="100%" zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
+            <Prompt
+              ref={bind}
+              placeholders={{ ...placeholder, hint: `starts a new chat in ${currentLocation().directory.split("/").filter(Boolean).at(-1) ?? "this folder"}` }}
+              disabled={forms().length > 0}
+            />
+          </box>
+        </box>
+      </Show>
+      <Show when={!body()}>
+      <box height={0} width={0}>
+        <Slot path="home.body" input={{ active: false, setActive: setBody }} />
+      </box>
       <box
         flexGrow={1}
         minWidth={0}
@@ -111,6 +131,7 @@ export function Home() {
         </box>
         <box flexGrow={1} minHeight={0} />
       </box>
+      </Show>
       <Show when={panelWidth() > 0}>
         <box flexShrink={0} height="100%">
           <Slot path="home.panel" input={{ width: panelWidth() }} />

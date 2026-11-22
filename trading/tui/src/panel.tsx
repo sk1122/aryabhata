@@ -43,6 +43,10 @@ export interface PanelActions {
   ask?: (text: string) => void
   /** Opens a chat, such as a subagent's transcript. */
   openSession: (sessionID: string) => void
+  /** Opens a saved thesis's page. */
+  openThesis: (id: string) => void
+  /** Opens the Find markets dialog; absent on home, where there is no chat to add to. */
+  find?: () => void
   cancelOrder: (id: number) => void
 }
 
@@ -58,6 +62,10 @@ export function TabsPanel(props: {
   keymap: Plugin.Context["keymap"]
   /** Whether the panel has keyboard focus; its keys work only then. */
   focused: () => boolean
+  /** On a thesis page the Markets tab is the thesis's own view, with its own bottom button. */
+  markets?: { view: JSX.Element; action: { label: string; note: string; run: () => void } }
+  /** A request from outside to show a tab and open one row in it (a market chosen in Find markets). */
+  request?: { tab: Tab; open: string; at: number }
 }) {
   const theme = () => props.theme
   const [view, setView] = createStore<Record<Tab, { query: string; filter?: string; open?: string; selected: number }>>({
@@ -68,6 +76,17 @@ export function TabsPanel(props: {
     map: { query: "", selected: 0 },
   })
   let filter: InputRenderable | undefined
+  createEffect(
+    on(
+      () => props.request?.at,
+      () => {
+        const request = props.request
+        if (!request) return
+        props.onTab(request.tab)
+        setView(request.tab, { open: request.open })
+      },
+    ),
+  )
   const current = () => view[props.tab]
   const [data] = createResource(
     () => ({ scope: props.scope, tab: props.tab, query: current().query || undefined, filter: current().filter, open: current().open, version: props.version }),
@@ -97,7 +116,7 @@ export function TabsPanel(props: {
     set({ selected: index })
     if (props.tab === "markets") return set({ open: row.eventId })
     if (props.tab === "theses")
-      return row.status === "forming" ? props.actions.ask?.(`Save the forming thesis "${row.title}" as a thesis.`) : props.actions.run("thesis", String(row.id))
+      return row.status === "forming" ? props.actions.ask?.(`Save the forming thesis "${row.title}" as a thesis.`) : props.actions.openThesis(String(row.id))
     toggleOpen(String(row.id))
   }
   props.keymap.layer(() => ({
@@ -129,7 +148,7 @@ export function TabsPanel(props: {
       </box>
       <box height={1} flexShrink={0} />
       <Show
-        when={marketDetail()}
+        when={marketDetail() || (props.markets && props.tab === "markets" && !current().open)}
         fallback={
           <>
             <box border borderColor={theme().border.base} paddingLeft={1} paddingRight={1} flexShrink={0}>
@@ -173,6 +192,7 @@ export function TabsPanel(props: {
       </Show>
       <Rule theme={theme()} />
       <scrollbox flexGrow={1} minHeight={0} scrollbarOptions={{ visible: false }}>
+        <Show when={!(props.markets && props.tab === "markets" && !current().open)} fallback={props.markets?.view}>
         <Show when={fresh()} fallback={<Muted theme={theme()} text="Loading…" />}>
           <Switch>
             <Match when={marketDetail()}>
@@ -184,6 +204,7 @@ export function TabsPanel(props: {
                   actions={props.actions}
                   onOpen={(id) => set({ open: id })}
                   onBack={() => set({ open: undefined })}
+                  back={"thesisID" in props.scope ? "‹ back to this thesis" : "‹ All markets in this chat"}
                 />
               )}
             </Match>
@@ -207,8 +228,16 @@ export function TabsPanel(props: {
             </Match>
           </Switch>
         </Show>
+        </Show>
       </scrollbox>
-      <Bottom theme={theme()} tab={props.tab} detail={Boolean(marketDetail())} data={marketDetail()} actions={props.actions} />
+      <Bottom
+        theme={theme()}
+        tab={props.tab}
+        detail={Boolean(marketDetail())}
+        data={marketDetail()}
+        actions={props.actions}
+        override={props.tab === "markets" && !current().open ? props.markets?.action : undefined}
+      />
     </box>
   )
 }
@@ -272,6 +301,7 @@ function MarketDetail(props: {
   actions: PanelActions
   onOpen: (eventId: string) => void
   onBack: () => void
+  back: string
 }) {
   const d = () => props.data.detail
   const t = () => props.theme
@@ -279,7 +309,7 @@ function MarketDetail(props: {
     <box flexDirection="column">
       <Clickable theme={t()} onClick={props.onBack}>
         <text fg={t().text.muted} wrapMode="none">
-          {"‹ All markets in this chat"}
+          {props.back}
         </text>
       </Clickable>
       <box height={1} />
@@ -411,7 +441,7 @@ function Theses(props: { theme: Theme; width: number; data: ThesesData; selected
           onClick={() =>
             row.status === "forming"
               ? props.actions.ask?.(`Save the forming thesis "${row.title}" as a thesis.`)
-              : props.actions.run("thesis", row.id)
+              : props.actions.openThesis(row.id)
           }
         >
           <text fg={t().text.base} wrapMode="word">
@@ -682,11 +712,20 @@ function MapTab(props: { theme: Theme; width: number; data: MapData; selected: n
 
 // ----- bottom actions -----
 
-function Bottom(props: { theme: Theme; tab: Tab; detail: boolean; data?: MarketDetailData; actions: PanelActions }) {
+function Bottom(props: {
+  theme: Theme
+  tab: Tab
+  detail: boolean
+  data?: MarketDetailData
+  actions: PanelActions
+  override?: { label: string; note: string; run: () => void }
+}) {
   const t = () => props.theme
   const action = () => {
+    if (props.override) return props.override
     if (props.detail && props.data?.detail.ticker) return undefined
-    if (props.tab === "markets") return { label: "Search all markets", note: "adds them to this chat", run: () => props.actions.run("search") }
+    if (props.tab === "markets")
+      return { label: "Search all markets", note: "adds them to this chat", run: () => (props.actions.find ? props.actions.find() : props.actions.run("search")) }
     if (!props.actions.ask) return undefined
     const ask = props.actions.ask
     if (props.tab === "theses") return { label: "Draft a thesis", note: "from this chat, you choose Save", run: () => ask("Draft a thesis from this chat.") }
@@ -730,7 +769,7 @@ function Bottom(props: { theme: Theme; tab: Tab; detail: boolean; data?: MarketD
 
 // ----- pieces -----
 
-function Item(props: { theme: Theme; first: boolean; bar?: boolean; selected?: boolean; onClick: () => void; children: JSX.Element }) {
+export function Item(props: { theme: Theme; first: boolean; bar?: boolean; selected?: boolean; onClick: () => void; children: JSX.Element }) {
   const body = () => (
     <Clickable theme={props.theme} onClick={props.onClick}>
       <box flexDirection="column" flexGrow={1} minWidth={0} backgroundColor={props.selected ? props.theme.background.raised.high : undefined}>
@@ -756,7 +795,7 @@ function Item(props: { theme: Theme; first: boolean; bar?: boolean; selected?: b
   )
 }
 
-function Section(props: { theme: Theme; title: string; children: JSX.Element }) {
+export function Section(props: { theme: Theme; title: string; children: JSX.Element }) {
   return (
     <box flexDirection="column" border={["top"]} borderColor={props.theme.border.base} marginTop={1}>
       <text fg={props.theme.text.muted} wrapMode="none">
@@ -767,7 +806,7 @@ function Section(props: { theme: Theme; title: string; children: JSX.Element }) 
   )
 }
 
-function Button(props: { theme: Theme; label: string; onClick: () => void }) {
+export function Button(props: { theme: Theme; label: string; onClick: () => void }) {
   return (
     <Clickable theme={props.theme} onClick={props.onClick}>
       <text fg={props.theme.text.base} bg={props.theme.background.raised.high} wrapMode="none">
@@ -777,11 +816,11 @@ function Button(props: { theme: Theme; label: string; onClick: () => void }) {
   )
 }
 
-function Rule(props: { theme: Theme }) {
+export function Rule(props: { theme: Theme }) {
   return <box border={["top"]} borderColor={props.theme.border.base} flexShrink={0} />
 }
 
-function Muted(props: { theme: Theme; text: string }) {
+export function Muted(props: { theme: Theme; text: string }) {
   return (
     <text fg={props.theme.text.muted} wrapMode="word">
       {props.text}
@@ -809,7 +848,7 @@ function Move(props: { theme: Theme; move?: number }) {
   )
 }
 
-function Money(props: { theme: Theme; value?: number }) {
+export function Money(props: { theme: Theme; value?: number }) {
   return (
     <Show when={props.value !== undefined}>
       <span style={{ fg: props.value! >= 0 ? props.theme.text.feedback.success.base : props.theme.text.feedback.error.base }}>
@@ -861,17 +900,17 @@ function rowsOf(data: unknown) {
   return ((data as { rows?: unknown[] } | undefined)?.rows ?? []) as unknown[]
 }
 
-const cents = (p?: number) => (p === undefined ? "—" : `${(p * 100).toFixed(1)}¢`)
-const round = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2))
-const pad = (text: string, width: number) => text.padEnd(width)
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
-const dollars = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" })
-const longDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
-const time = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+export const cents = (p?: number) => (p === undefined ? "—" : `${(p * 100).toFixed(1)}¢`)
+export const round = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2))
+export const pad = (text: string, width: number) => text.padEnd(width)
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+export const dollars = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+export const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" })
+export const longDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+export const time = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
 const shortUrl = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "")
 /** A ticker's outcome word: "FED-INCR-DEC26.Y" is Yes, ".N" No. */
-const outcomeOf = (ticker?: string) => (ticker?.endsWith(".N") ? "No" : ticker?.endsWith(".Y") ? "Yes" : "")
+export const outcomeOf = (ticker?: string) => (ticker?.endsWith(".N") ? "No" : ticker?.endsWith(".Y") ? "Yes" : "")
 const yesTicker = (ticker: string) => ticker.replace(/\.(Y|N)$/, ".Y")
 const noTicker = (ticker: string) => ticker.replace(/\.(Y|N)$/, ".N")
 

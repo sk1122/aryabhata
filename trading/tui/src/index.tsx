@@ -15,8 +15,13 @@ import { Definition } from "@aryabhata/plugin/rpc"
 import { Plugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, For, on, onCleanup, Show } from "solid-js"
+import { spawn } from "node:child_process"
+import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { type Chat, type HomeData, HomeBody } from "./pages/home"
+import { type HoldingsData, PortfolioPage, type RecordData } from "./pages/portfolio"
+import { type ThesisData, ThesisMarkets, ThesisPage } from "./pages/thesis"
 import { AccountFigure, type PanelActions, type Scope, TabsPanel, type Tab } from "./panel"
+import { FindMarkets } from "./search"
 import { Rail } from "./rail"
 import { open, summary } from "./research"
 import { Clickable, clip, RANGES, Widget } from "./widgets"
@@ -87,9 +92,11 @@ export default Plugin.define({
       tabs: Record<string, Tab>
       /** Bumped when the server says something changed, so open tabs read again. */
       version: number
+      /** A row to open in a chat's panel, asked for from outside it (Find markets). */
+      requests: Record<string, { tab: Tab; open: string; at: number }>
     }>(
       "aryabhata.trading",
-      { initial: { sessions: {}, explored: {}, focus: {}, tabs: {}, version: 0 } },
+      { initial: { sessions: {}, explored: {}, focus: {}, tabs: {}, version: 0, requests: {} } },
     )
     const history = (sessionID: string) => state.sessions[sessionID]
     const current = (sessionID: string) => {
@@ -343,6 +350,11 @@ export default Plugin.define({
     const openTabs = (narrow: boolean) =>
       context.ui.panel.open(TABS_PANEL, { width: TABS_PANEL_WIDTH, presentation: narrow ? "fullscreen" : "panel", replacesSidebar: true })
 
+    // One terminal-size subscription for the whole plugin, made by the always-mounted app slot; every screen
+    // and dialog reads it, so opening pages and dialogs never adds resize listeners.
+    const [terminalSource, setTerminal] = createSignal<() => { width: number; height: number }>()
+    const terminal = () => terminalSource()?.() ?? { width: context.renderer.width, height: context.renderer.height }
+
     /** The study's chats: the top-level sessions in the TUI's default location. */
     const studyChats = () => {
       const directory = context.data.location.default().directory
@@ -356,7 +368,19 @@ export default Plugin.define({
       append: "app",
       render() {
         const dimensions = useTerminalDimensions()
+        setTerminal(() => dimensions)
         const narrow = () => dimensions().width < TABS_PANEL_MIN_TERMINAL
+        // Leaving home for a chat or a page marks the visit, so the next run's briefing starts from then.
+        createEffect(
+          on(
+            () => context.ui.router.current().type,
+            (type, previousType) => {
+              if (previousType !== "home" || type === "home") return
+              const directory = context.data.location.default().directory
+              void setHome((draft) => void (draft.lastSeen[directory] = Date.now()))
+            },
+          ),
+        )
         // The server says what changed; refresh only that. The balance also moves with prices, so it refreshes slowly too.
         onCleanup(
           rpc.events.on("changed", (event) => {
@@ -382,7 +406,10 @@ export default Plugin.define({
               return state.panel && route.type === "session" && !narrow() ? route.sessionID : undefined
             },
             (sessionID) => {
-              if (sessionID && !context.ui.panel.current()) openTabs(false)
+              if (!sessionID || context.ui.panel.current()) return
+              openTabs(false)
+              // The host focuses a panel when it opens; one that opens by itself leaves the keyboard in the chat.
+              setTimeout(() => context.keymap.dispatch("pane.focus.left"), 0)
             },
           ),
         )
@@ -402,11 +429,21 @@ export default Plugin.define({
               },
             },
             {
+              id: "aryabhata.find",
+              title: "Find markets",
+              group: "Markets",
+              palette: true as const,
+              run: () => {
+                const route = context.ui.router.current()
+                if (route.type === "session") void openFind(route.sessionID)
+              },
+            },
+            {
               id: "aryabhata.portfolio.open",
               title: "Portfolio",
               group: "Markets",
               palette: true as const,
-              run: () => tryRun("paper"),
+              run: () => openPage("portfolio"),
             },
           ],
         }))
@@ -420,10 +457,73 @@ export default Plugin.define({
     registerRail()
 
 
+    /** The tickers a scope follows, for "in this chat" and "In this study" in Find markets. */
+    const tickersOf = async (scope: Scope, sessionID?: string) => {
+      const data = (await call(() => rpc.tab({ scope, tab: "markets" }, locationOf(sessionID)))) as { rows?: { ticker: string }[] }
+      return new Set((data.rows ?? []).map((r) => r.ticker))
+    }
+
+    /** Find markets: search, then add a market to this chat or open it in the panel. */
+    const openFind = async (sessionID: string, initial?: string) => {
+      const [chat, study] = await Promise.all([tickersOf({ sessionID }, sessionID), tickersOf({ sessionIDs: studyChats() }, sessionID)]).catch(
+        () => [new Set<string>(), new Set<string>()] as const,
+      )
+      const add = async (ticker: string) => {
+        // Running the market command in this chat records the market in the chat, as if the trader opened it.
+        await call(() => rpc.run({ name: "market", input: ticker, sessionID }, locationOf(sessionID)))
+        chat.add(ticker)
+        setState((draft) => {
+          draft.version++
+        })
+      }
+      context.ui.dialog.show(() => (
+        <FindMarkets
+          context={context}
+          initial={initial}
+          width={Math.min(100, terminal().width - 8)}
+          chat={chat}
+          study={study}
+          search={(query) => call(() => rpc.run({ name: "search", input: query, sessionID, quiet: true }, locationOf(sessionID))).then((r) => (r as Result).data as SearchData)}
+          add={(ticker) =>
+            void add(ticker).then(
+              () => context.ui.toast.show({ title: "Find markets", message: `Added ${ticker} to this chat.`, variant: "info" }),
+              (cause: unknown) => context.ui.toast.show({ title: "Find markets", message: messageOf(cause), variant: "warning" }),
+            )
+          }
+          open={(ticker) =>
+            void add(ticker).then(() => {
+              context.ui.dialog.clear()
+              if (!context.ui.panel.current()) openTabs(false)
+              setState((draft) => {
+                draft.requests[sessionID] = { tab: "markets", open: ticker, at: Date.now() }
+              })
+            })
+          }
+          close={() => context.ui.dialog.clear()}
+        />
+      ))
+      context.ui.dialog.set({ size: "large" })
+    }
+
+    /** Asks how much, then puts the order to the desk in the chat; the desk proposes it on the order card. */
+    const tradeViaDesk = async (sessionID: string, side: "buy" | "sell", ticker: string) => {
+      const size = await context.ui.dialog.prompt({ title: side === "buy" ? "How much?" : "How many shares?", placeholder: side === "buy" ? "200 for shares, $500 for dollars" : "all, or a number of shares" })
+      if (!size?.trim()) return
+      const outcome = ticker.endsWith(".N") ? "No" : "Yes"
+      await context.client.session
+        .prompt({ sessionID, text: `${side === "buy" ? "Buy" : "Sell"} ${size.trim()} ${outcome} on ${ticker} on paper.` })
+        .catch((cause: unknown) => context.ui.toast.show({ title: "Order", message: messageOf(cause), variant: "warning" }))
+    }
+
     /** What the panel can do, for a chat (sessionID) or for home (no chat to ask in). */
     const panelActions = (sessionID?: string): PanelActions => ({
       read: (input) => call(() => rpc.tab({ ...input, scope: input.scope as Scope }, locationOf(sessionID))),
-      run: (name, input) => void tryRun(name, input, { sessionID, panel: true }),
+      run: (name, input) => {
+        // A trade from the panel goes to the desk as a request, so it comes back as the one order card,
+        // with Cancel first, like every other order.
+        if ((name === "buy" || name === "sell") && sessionID && input) return void tradeViaDesk(sessionID, name, input)
+        void tryRun(name, input, { sessionID, panel: true })
+      },
       ask: sessionID
         ? (text) =>
             void context.client.session.prompt({ sessionID, text }).catch((cause: unknown) =>
@@ -431,10 +531,238 @@ export default Plugin.define({
             )
         : undefined,
       openSession: (id) => context.ui.router.navigate({ type: "session", sessionID: id }),
+      openThesis: (id) => openPage("thesis", { id }),
+      find: sessionID ? () => void openFind(sessionID) : undefined,
       cancelOrder: (id) =>
         void call(() => rpc.limit({ id, action: "cancel" }, locationOf(sessionID))).catch((cause: unknown) =>
           context.ui.toast.show({ title: "Cancel", message: messageOf(cause), variant: "warning" }),
         ),
+    })
+
+    // ----- pages: thesis and portfolio take the screen; home's content sits above the engine's prompt -----
+
+    const [home, setHome] = context.storage.store<{ lastSeen: Record<string, number> }>("aryabhata.home", { initial: { lastSeen: {} } })
+    /** Where a page was opened from, so "‹ back" returns there. */
+    let previous: ReturnType<typeof context.ui.router.current> | undefined
+    const openPage = (name: "thesis" | "portfolio", data?: Record<string, string>) => {
+      const route = context.ui.router.current()
+      if (route.type !== "plugin") previous = { ...route }
+      context.ui.dialog.clear()
+      context.ui.router.navigate({ type: "plugin", name, data })
+    }
+    const back = () => context.ui.router.navigate(previous ?? { type: "home" })
+
+    /**
+     * Where home's briefing starts: the last time the trader left home in this study, read once per run so
+     * that re-rendering home never moves it (and never asks for a new briefing).
+     */
+    const sinceByDirectory = new Map<string, Date>()
+    const sinceOf = (directory: string) => {
+      const known = sinceByDirectory.get(directory)
+      if (known) return known
+      const since = new Date(home.lastSeen[directory] ?? Date.now() - 24 * 60 * 60 * 1000)
+      sinceByDirectory.set(directory, since)
+      return since
+    }
+
+    /** Starts a chat in the study with a first message, and opens it. */
+    const startChat = async (text: string, title?: string) => {
+      const session = await context.client.session.create({ title, location: { directory: context.data.location.default().directory } })
+      context.ui.router.navigate({ type: "session", sessionID: session.id })
+      await context.client.session.prompt({ sessionID: session.id, text })
+    }
+    const tryStart = (text: string, title?: string) =>
+      void startChat(text, title).catch((cause: unknown) => context.ui.toast.show({ title: "Desk", message: messageOf(cause), variant: "warning" }))
+
+    /** Opens a file in the trader's editor ($VISUAL or $EDITOR), with the TUI stepped aside until it closes. */
+    const editFile = async (file: string) => {
+      const editor = process.env.VISUAL || process.env.EDITOR
+      if (!editor) return context.ui.toast.show({ title: "Edit", message: `Set $VISUAL or $EDITOR to edit ${file}`, variant: "warning" })
+      await context.renderer.suspend()
+      try {
+        await new Promise<void>((resolve) => {
+          const parts = editor.split(" ")
+          const child = spawn(parts[0]!, [...parts.slice(1), file], { stdio: "inherit" })
+          child.on("error", () => resolve())
+          child.on("exit", () => resolve())
+        })
+      } finally {
+        await context.renderer.resume()
+      }
+      // The store reads an edited thesis file back the next time the thesis is read.
+      setState((draft) => {
+        draft.version++
+      })
+    }
+
+    /** The study's chats for home: title, time and the last line said, newest first. */
+    const homeChats = (): Chat[] => {
+      const directory = context.data.location.default().directory
+      return context.data.session
+        .list()
+        .filter((s) => !s.parentID && !s.time.archived && s.location.directory === directory)
+        .sort((a, b) => b.time.updated - a.time.updated)
+        .map((s) => ({ id: s.id, title: s.title || "Untitled chat", updated: s.time.updated, last: lastLine(s.id) }))
+    }
+    const lastLine = (sessionID: string) => {
+      const said = context.data.session.message
+        .list(sessionID)
+        .flatMap((m) =>
+          m.type === "user"
+            ? [`You: ${m.text}`]
+            : m.type === "assistant"
+              ? m.content.flatMap((part) => (part.type === "text" && part.text.trim() ? [`Desk: ${part.text}`] : []))
+              : [],
+        )
+        .at(-1)
+      // One plain line: Markdown marks (**bold**, `code`, # headings) are dropped.
+      return said?.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim()
+    }
+
+    const tabsPanel = (scope: Scope, key: string, sessionID?: string, markets?: Parameters<typeof TabsPanel>[0]["markets"]) => (
+      <box width={TABS_PANEL_WIDTH} flexShrink={0} height="100%" backgroundColor={context.theme.background.raised.base} border={["left"]} borderColor={context.theme.border.base}>
+        <TabsPanel
+          theme={context.theme}
+          width={TABS_PANEL_WIDTH - 1}
+          version={state.version}
+          actions={panelActions(sessionID)}
+          keymap={context.keymap}
+          focused={() => false}
+          scope={scope}
+          tab={state.tabs[key] ?? "markets"}
+          markets={markets}
+          request={state.requests[key]}
+          onTab={(tab) =>
+            setState((draft) => {
+              draft.tabs[key] = tab
+            })
+          }
+        />
+      </box>
+    )
+
+    context.ui.router.register({
+      name: "thesis",
+      render: (input) => {
+        const id = () => String(input.data?.id ?? "")
+        const dimensions = terminal
+        const [data] = createResource(
+          () => ({ id: id(), version: state.version }),
+          (key) => call(() => rpc.page({ page: "thesis", id: key.id }, locationOf())) as Promise<ThesisData>,
+        )
+        const thesis = () => (data.latest && "thesis" in data.latest ? data.latest : undefined)
+        context.keymap.layer(() => ({
+          commands: [
+            { title: "Back", group: "Thesis", bind: "escape", run: back },
+            { title: "Edit thesis", group: "Thesis", bind: "ctrl+e", run: () => thesis() && void editFile(thesis()!.thesis.file) },
+          ],
+        }))
+        return (
+          <ThesisPage
+            context={context}
+            data={thesis()}
+            back={back}
+            openMarket={(eventId) =>
+              setState((draft) => {
+                draft.requests[`thesis:${id()}`] = { tab: "markets", open: eventId, at: Date.now() }
+              })
+            }
+            edit={(file) => void editFile(file)}
+            ask={(text) => tryStart(text, thesis()?.thesis.title)}
+            wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
+            panel={tabsPanel({ thesisID: id() }, `thesis:${id()}`, undefined, {
+              view: <ThesisMarkets theme={context.theme} data={thesis()} cancelOrder={(o) => panelActions().cancelOrder(o)} />,
+              action: {
+                label: "Trade on this thesis",
+                note: "on paper",
+                run: () => {
+                  // No chat on a thesis page: the order starts one, named after the thesis, so it reaches the desk's order card.
+                  const current = thesis()
+                  const ticker = current?.markets[0]?.ticker
+                  if (!current || !ticker) return
+                  void context.ui.dialog.prompt({ title: "How much?", placeholder: "200 for shares, $500 for dollars" }).then((size) => {
+                    if (size?.trim()) tryStart(`Buy ${size.trim()} Yes on ${ticker} on paper, for the thesis "${current.thesis.title}".`, current.thesis.title)
+                  })
+                },
+              },
+            })}
+          />
+        )
+      },
+    })
+
+    context.ui.router.register({
+      name: "portfolio",
+      render: () => {
+        const dimensions = terminal
+        const [view, setView] = createSignal<"holdings" | "record">("holdings")
+        context.keymap.layer(() => ({
+          commands: [
+            { title: "Back", group: "Portfolio", bind: "escape", run: back },
+            { title: "Holdings or Record", group: "Portfolio", bind: "tab", run: () => setView((v) => (v === "holdings" ? "record" : "holdings")) },
+          ],
+        }))
+        const [holdings] = createResource(
+          () => (view() === "holdings" ? state.version + 1 : 0),
+          (key) => (key ? (call(() => rpc.page({ page: "holdings" }, locationOf())) as Promise<HoldingsData>) : Promise.resolve(undefined)),
+        )
+        const [record] = createResource(
+          () => (view() === "record" ? state.version + 1 : 0),
+          (key) => (key ? (call(() => rpc.page({ page: "record" }, locationOf())) as Promise<RecordData>) : Promise.resolve(undefined)),
+        )
+        return (
+          <PortfolioPage
+            context={context}
+            view={view()}
+            onView={setView}
+            holdings={holdings.latest}
+            record={record.latest}
+            back={back}
+            cancelOrder={(id) => panelActions().cancelOrder(id)}
+            tradeLive={() => context.ui.toast.show({ title: "Trade live", message: "Live trading comes with the signer (phase 6).", variant: "info" })}
+            wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
+            width={dimensions().width}
+            panel={tabsPanel({ sessionIDs: studyChats() }, "home")}
+          />
+        )
+      },
+    })
+
+    context.ui.slot({
+      append: "home.body",
+      render: (input) => {
+        // Home switches to this layout only while the new panel is on.
+        createEffect(() => input.setActive(state.panel === true))
+        const dimensions = terminal
+        const directory = context.data.location.default().directory
+        const since = sinceOf(directory)
+        const chats = () => homeChats()
+        // The last lines come from each chat's messages, read once for the newest chats.
+        for (const chat of chats().slice(0, 20)) void context.data.session.message.sync(chat.id).catch(() => undefined)
+        const [data] = createResource(
+          () => (input.active ? { sessionIDs: chats().map((c) => c.id), version: state.version } : undefined),
+          (key) => call(() => rpc.page({ page: "home", sessionIDs: key.sessionIDs, since: since.getTime() }, locationOf())) as Promise<HomeData>,
+        )
+        return (
+          <Show when={input.active}>
+            <Show when={data.state === "errored"}>
+              <text fg={context.theme.text.feedback.error.base} wrapMode="word">
+                {`Could not read home: ${messageOf(data.error)}`}
+              </text>
+            </Show>
+            <HomeBody
+              theme={context.theme}
+              width={Math.max(40, dimensions().width - (dimensions().width >= TABS_PANEL_MIN_TERMINAL ? TABS_PANEL_WIDTH : 0) - 6)}
+              // A failed read throws when read; show the error above instead.
+              data={data.state === "errored" ? undefined : data.latest}
+              chats={chats()}
+              since={since}
+              openChat={(id) => context.ui.router.navigate({ type: "session", sessionID: id })}
+              start={(question) => tryStart(question)}
+            />
+          </Show>
+        )
+      },
     })
 
     function registerPanel() {
@@ -450,6 +778,7 @@ export default Plugin.define({
               actions={panelActions(input.sessionID)}
               keymap={context.keymap}
               focused={() => input.focused}
+              request={state.requests[input.sessionID]}
               scope={{ sessionID: input.sessionID }}
               tab={state.tabs[input.sessionID] ?? "markets"}
               onTab={(tab) =>
@@ -487,7 +816,7 @@ export default Plugin.define({
         append: "tabs.right",
         render: () => (
           <Show when={state.panel && state.account}>
-            {(account) => <AccountFigure theme={context.theme} account={account()} onOpen={() => void tryRun("paper")} />}
+            {(account) => <AccountFigure theme={context.theme} account={account()} onOpen={() => openPage("portfolio")} />}
           </Show>
         ),
       })

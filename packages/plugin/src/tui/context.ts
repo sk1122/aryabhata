@@ -24,7 +24,7 @@ import type {
   VcsInfo,
 } from "@opencode/client"
 import type { ResolvedTheme } from "@opencode/theme/tui"
-import type { CliRenderer, KeyEvent, MarkdownCodeBlockRenderer, Renderable } from "@opentui/core"
+import type { CliRenderer, KeyEvent, MarkdownCodeBlockRenderer, Renderable, SyntaxStyle } from "@opentui/core"
 import type { JSX } from "@opentui/solid"
 import type { Store } from "solid-js/store"
 
@@ -192,6 +192,11 @@ export interface SlotMap {
   readonly app: Readonly<Record<string, never>>
   readonly "home.footer": Readonly<Record<string, never>>
   readonly "home.footer.status": Readonly<Record<string, never>>
+  /**
+   * aryabhata: home's content above the prompt. A plugin that draws here calls `setActive(true)`; home then
+   * shows the slot instead of its logo and puts the prompt across the bottom. `active` says which layout is on.
+   */
+  readonly "home.body": { readonly active: boolean; readonly setActive: (active: boolean) => void }
   /** aryabhata: a right panel on the home screen, beside the prompt. Shown only when a plugin draws in it. */
   readonly "home.panel": { readonly width: number }
   readonly "prompt.footer": PromptFooterInput
@@ -566,6 +571,8 @@ export interface Context {
   readonly themeMode: "dark" | "light"
   readonly markdown: {
     registerCodeBlockRenderer(language: string, render: MarkdownCodeBlockRenderer): () => void
+    /** aryabhata: the current theme's syntax styles, for a plugin's own `<markdown>` element. */
+    syntax(): SyntaxStyle
   }
   readonly keymap: Keymap
   readonly storage: Storage

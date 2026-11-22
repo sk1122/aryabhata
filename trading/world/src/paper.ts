@@ -403,14 +403,7 @@ export class Paper {
     const orders = this.orders().filter((o) => o.thesis_id === thesisId)
     const marks = new Map((await this.positions()).map((p) => [p.instrumentId, p.mark]))
     const byInstrument = [...Map.groupBy(orders, (o) => o.instrument_id).entries()].map(([instrumentId, list]) => {
-      const state = list.reduce(
-        (acc, o) => {
-          if (o.side === "buy") return { ...acc, shares: acc.shares + o.shares, cost: acc.cost + o.shares * o.avg_price + o.fee }
-          const avg = acc.shares ? acc.cost / acc.shares : 0
-          return { shares: acc.shares - o.shares, cost: acc.cost - avg * o.shares, realised: acc.realised + o.shares * o.avg_price - o.fee - avg * o.shares }
-        },
-        { shares: 0, cost: 0, realised: 0 },
-      )
+      const state = basis(list)
       const mark = marks.get(instrumentId)
       return { ...state, open: state.shares > 1e-9 && mark !== undefined ? state.shares * mark - state.cost : 0 }
     })
@@ -420,6 +413,31 @@ export class Paper {
       positions: byInstrument.filter((i) => i.shares > 1e-9).length,
       trades: orders.length,
     }
+  }
+
+  /**
+   * What each market traded this epoch made, closed ones included: realised on what was sold or paid
+   * out when the market resolved, open on what is still held at the current price. The totals add up
+   * to the book's P&L since start.
+   */
+  async pnlByMarket() {
+    const positions = new Map((await this.positions()).map((p) => [p.instrumentId, p]))
+    return [...Map.groupBy(this.orders(), (o) => o.instrument_id).entries()].map(([instrumentId, list]) => {
+      const state = basis(list)
+      const position = positions.get(instrumentId)
+      const held = state.shares > 1e-9
+      const settled = held && position?.settled ? position.settled.value - state.cost : 0
+      return {
+        instrumentId,
+        status: !held ? ("closed" as const) : position?.settled ? ("resolved" as const) : ("held" as const),
+        payout: position?.settled?.payout,
+        realised: state.realised + settled,
+        // Undefined when there is no price for what is still held.
+        open: !held || position?.settled ? 0 : position?.pnl,
+        trades: list.length,
+        lastAt: Math.max(...list.map((o) => o.created_at)),
+      }
+    })
   }
 
   /**
@@ -442,6 +460,30 @@ export class Paper {
       return price === undefined || price === null ? [] : [{ moved: price > o.avg_price, young }]
     })
     return { movedYourWay: judged.filter((j) => j.moved).length, of: judged.length, young: judged.filter((j) => j.young).length }
+  }
+
+  /**
+   * How an order moves the limits it counts toward: its event and its linked cluster, each as a share
+   * of equity before and after, and the forecast it is priced against. Same numbers as the limit check.
+   */
+  async impact(order: OrderPreview) {
+    const book = await this.book()
+    const exposure = await this.exposure(book)
+    const limits = this.limits()
+    const event = this.eventOf(order.instrumentId)
+    const cluster = this.clusterOf(order.instrumentId)
+    const share = (value: number) => (book.equity > 0 ? value / book.equity : 0)
+    const change = order.side === "buy" ? order.cash : -order.notional
+    const eventNow = exposure.events.find((e) => e.id === event)?.value ?? 0
+    const clusterNow = exposure.clusters.find((c) => c.id === cluster)?.value ?? 0
+    return {
+      event: { title: this.eventTitle(event), before: share(eventNow), after: share(Math.max(0, eventNow + change)), limit: limits.event },
+      cluster:
+        this.clusterSize(cluster) > 1
+          ? { title: this.clusterTitle(cluster), before: share(clusterNow), after: share(Math.max(0, clusterNow + change)), limit: limits.cluster }
+          : undefined,
+      forecast: await this.forecastFor(order.instrumentId),
+    }
   }
 
   private async check(order: OrderPreview, book: PaperBook): Promise<Breach[]> {
@@ -637,4 +679,16 @@ function toResting(row: LimitRow): RestingOrder {
     placedBy: row.placed_by,
     createdAt: new Date(row.created_at),
   }
+}
+
+/** Shares still held, their cost, and what sells realised, at the running average cost. */
+function basis(orders: OrderRow[]) {
+  return orders.reduce(
+    (acc, o) => {
+      if (o.side === "buy") return { ...acc, shares: acc.shares + o.shares, cost: acc.cost + o.shares * o.avg_price + o.fee }
+      const avg = acc.shares ? acc.cost / acc.shares : 0
+      return { shares: acc.shares - o.shares, cost: acc.cost - avg * o.shares, realised: acc.realised + o.shares * o.avg_price - o.fee - avg * o.shares }
+    },
+    { shares: 0, cost: 0, realised: 0 },
+  )
 }

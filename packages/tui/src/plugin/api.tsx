@@ -193,6 +193,7 @@ export function createPluginContext(input: {
         input.registry.set("markdown", name, render)
         return registration("markdown", name)
       },
+      syntax: () => host.themes.currentSyntax(),
     },
     keymap: {
       layer(factory) {

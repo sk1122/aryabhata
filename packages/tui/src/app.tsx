@@ -1439,7 +1439,7 @@ function App() {
               <Show when={tabsVisible() && !tabsVertical()}>
                 {/* aryabhata: plugins may add a figure at the right end of the tab bar (the trader's balance). */}
                 <box flexDirection="row" flexShrink={0}>
-                  <box flexGrow={1} minWidth={0}>
+                  <box flexGrow={1} minWidth={0} overflow="hidden">
                     <SessionTabs />
                   </box>
                   <Slot path="tabs.right" input={{ sessionID: route.data.type === "session" ? route.data.sessionID : undefined }} />
