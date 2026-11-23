@@ -5,6 +5,7 @@
 #   ARYABHATA_DIR   where the source lives       (default ~/.aryabhata)
 #   ARYABHATA_BIN   where the command goes       (default ~/.local/bin)
 #   ARYABHATA_REPO  the git URL to clone         (default https://github.com/sk1122/aryabhata.git)
+#   ARYABHATA_TARBALL  a source tarball to use instead of cloning (the install Worker sets this)
 set -euo pipefail
 
 REPO=${ARYABHATA_REPO:-https://github.com/sk1122/aryabhata.git}
@@ -13,7 +14,9 @@ BIN=${ARYABHATA_BIN:-$HOME/.local/bin}
 
 say() { printf '\033[0;2m%s\033[0m\n' "$*"; }
 
-command -v git >/dev/null || { echo "Aryabhata needs git. Install it and run this again." >&2; exit 1; }
+if [ -z "${ARYABHATA_TARBALL:-}" ]; then
+  command -v git >/dev/null || { echo "Aryabhata needs git. Install it and run this again." >&2; exit 1; }
+fi
 
 if ! command -v bun >/dev/null; then
   say "Installing Bun…"
@@ -22,7 +25,16 @@ if ! command -v bun >/dev/null; then
 fi
 BUN=$(command -v bun)
 
-if [ -d "$DIR/.git" ]; then
+if [ -n "${ARYABHATA_TARBALL:-}" ]; then
+  # Set by the install Worker: a snapshot of the source instead of a git clone.
+  if [ -d "$DIR/.git" ]; then echo "$DIR is a git checkout; update it with git instead." >&2; exit 1; fi
+  say "Downloading the source to $DIR…"
+  fresh=$(mktemp -d)
+  curl -fsSL "$ARYABHATA_TARBALL" | tar -xz -C "$fresh"
+  rm -rf "$DIR"
+  mkdir -p "$(dirname "$DIR")"
+  mv "$fresh" "$DIR"
+elif [ -d "$DIR/.git" ]; then
   say "Updating $DIR…"
   git -C "$DIR" pull --ff-only
 else

@@ -27,14 +27,12 @@ The key is kept in your Mac's Keychain and never shown to the desk. Every live o
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sk1122/aryabhata/main/install.sh | bash
+curl -fsSL https://aryabhata-install.savarkararchive.workers.dev/install/<token> | bash
 ```
 
-While the repository is private, fetch the script through the GitHub CLI instead (after `gh auth login` and `gh auth setup-git`):
+The repository is private, so the installer is served by a Cloudflare Worker (`trading/install`) that answers only requests carrying the install token. Ask the maintainer for the token; it is kept in `~/.config/aryabhata/install-token` on the machine that publishes. To publish the current commit there, run `trading/install/publish.sh`.
 
-```bash
-gh api repos/sk1122/aryabhata/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
-```
+With access to the GitHub repository you can also run the script from a clone: `./install.sh`.
 
 The script installs [Bun](https://bun.sh) if it's missing, clones the source to `~/.aryabhata`, installs its dependencies and adds an `aryabhata` command to `~/.local/bin`. Run it again to update.
 
@@ -65,6 +63,7 @@ After pulling changes, restart the background server so it loads them: `bun run 
 | `trading/agents` | Desk, researcher and analyst agents |
 | `trading/tui` | Pages, the right panel and Find markets |
 | `trading/signer` | Keychain wallet and live orders on Polymarket |
+| `trading/install` | Cloudflare Worker that serves the installer behind a token |
 | `docs/design` | Build plan and data plan for the screens |
 | `PATCHES.md` | Every change made to the engine |
 
