@@ -43,10 +43,14 @@ export function LiveView(props: { theme: Theme; data: LiveData; width: number; a
   const t = () => props.theme
   return (
     <Switch>
-      <Match when={props.data.wallet.state === "none"}>
+      {/* A background server started before an update still sends the old page, without the wallet. */}
+      <Match when={!props.data.wallet}>
+        <Muted theme={t()} text="The background server is older than this screen. Quit Aryabhata, run `bun run dev service restart` from the repo, and open it again." />
+      </Match>
+      <Match when={props.data.wallet?.state === "none"}>
         <AddWallet theme={t()} actions={props.actions} />
       </Match>
-      <Match when={props.data.wallet.state === "needs-builder" || props.data.wallet.state === "error" ? (props.data.wallet as Extract<WalletStatus, { reason: string }>) : undefined}>
+      <Match when={props.data.wallet?.state === "needs-builder" || props.data.wallet?.state === "error" ? (props.data.wallet as Extract<WalletStatus, { reason: string }>) : undefined}>
         {(wallet) => (
           <box flexDirection="column" flexShrink={0}>
             <text fg={t().text.base} wrapMode="word">
@@ -68,7 +72,7 @@ export function LiveView(props: { theme: Theme; data: LiveData; width: number; a
           </box>
         )}
       </Match>
-      <Match when={props.data.wallet.state === "ready"}>
+      <Match when={props.data.wallet?.state === "ready"}>
         <LiveHoldings theme={t()} data={props.data} width={props.width} actions={props.actions} />
       </Match>
     </Switch>

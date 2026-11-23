@@ -24,16 +24,34 @@ Open Portfolio → **Live** (or `ctrl+p` → **Trade live**) and either:
 
 The key is kept in your Mac's Keychain and never shown to the desk. Every live order shows the same card as paper, headed ORDER, with Cancel selected; nothing is placed until you choose **Place order**. Orders above $50, or above $200 in a day, are refused (change this in `~/.config/aryabhata/wallet.json`).
 
-## Run it
+## Install
 
-Needs [Bun](https://bun.sh).
+```bash
+curl -fsSL https://raw.githubusercontent.com/sk1122/aryabhata/main/install.sh | bash
+```
+
+While the repository is private, fetch the script through the GitHub CLI instead (after `gh auth login` and `gh auth setup-git`):
+
+```bash
+gh api repos/sk1122/aryabhata/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
+```
+
+The script installs [Bun](https://bun.sh) if it's missing, clones the source to `~/.aryabhata`, installs its dependencies and adds an `aryabhata` command to `~/.local/bin`. Run it again to update.
+
+```bash
+aryabhata /path/to/your/study
+```
+
+Connect a model with `/connect` on first run.
+
+## Run from a checkout
 
 ```bash
 bun install
 OPENCODE_FLAGS=trading_panel bun run dev /path/to/your/study
 ```
 
-Connect a model with `/connect` on first run.
+After pulling changes, restart the background server so it loads them: `bun run dev service restart`.
 
 ## Layout
 
