@@ -3,12 +3,12 @@
   "name": "@aryabhata/signer",
   "version": "0.0.0",
   "private": true,
-  "description": "Separate signer process: holds keys, confirms and signs orders",
+  "description": "Trading wallet: key in the OS keychain, signs live orders with its own caps",
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./main": "./src/main.ts"
+    "./keychain": "./src/keychain.ts"
   },
   "scripts": {
     "test": "bun test",
@@ -18,9 +18,6 @@
     "@tsconfig/bun": "1.0.9",
     "@types/bun": "1.4.3",
     "typescript": "6.0.2"
-  },
-  "bin": {
-    "aryabhata-signer": "./src/main.ts"
   },
   "dependencies": {
     "@polymarket/client": "0.20.0",

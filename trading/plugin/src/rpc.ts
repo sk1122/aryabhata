@@ -101,14 +101,14 @@ export const Definition = Rpc.define({
       ),
     },
     /**
-     * The live account: `setup` saves the public address and reads it once; `status` asks the signer;
-     * `cancel` cancels a live order through the signer.
+     * The live wallet: `status` says whether it is set up and connected; `connect` reads the keychain again
+     * after the TUI created, imported or removed the key; `cancel` cancels a live order.
      */
     live: {
       input: Schema.toStandardSchemaV1(
         Schema.Union([
-          Schema.Struct({ action: Schema.Literal("setup"), address: Schema.String }),
           Schema.Struct({ action: Schema.Literal("status") }),
+          Schema.Struct({ action: Schema.Literal("connect") }),
           Schema.Struct({ action: Schema.Literal("cancel"), orderId: Schema.String }),
         ]),
       ),

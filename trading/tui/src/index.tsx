@@ -18,7 +18,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { spawn } from "node:child_process"
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { type Chat, type HomeData, HomeBody } from "./pages/home"
-import { type LiveData, LiveSetupPage, liveReady } from "./pages/live"
+import { type LiveData, RecoveryWords, SecretPrompt, type WalletActions } from "./pages/live"
 import { type HoldingsData, PortfolioPage, type RecordData } from "./pages/portfolio"
 import { type ThesisData, ThesisMarkets, ThesisPage } from "./pages/thesis"
 import { AccountFigure, type PanelActions, type Scope, TabsPanel, type Tab } from "./panel"
@@ -326,7 +326,13 @@ export default Plugin.define({
               suggested: true,
               // Commands without arguments run as soon as they are picked from completion.
               slash: fn.usage ? { name: fn.name, arguments: true as const } : { name: fn.name },
-              run: (input?: string) => tryRun(fn.name, input?.trim() || undefined),
+              run: (input?: string) => {
+                // With the new screens, search and portfolio open their new homes instead of the rail.
+                const route = context.ui.router.current()
+                if (state.panel && fn.name === "search") return void openFind(route.type === "session" ? route.sessionID : undefined, input?.trim() || undefined)
+                if (state.panel && fn.name === "portfolio") return openPage("portfolio")
+                tryRun(fn.name, input?.trim() || undefined)
+              },
             })),
         }))
         return null
@@ -436,7 +442,7 @@ export default Plugin.define({
               palette: true as const,
               run: () => {
                 const route = context.ui.router.current()
-                if (route.type === "session") void openFind(route.sessionID)
+                void openFind(route.type === "session" ? route.sessionID : undefined)
               },
             },
             {
@@ -451,7 +457,10 @@ export default Plugin.define({
               title: "Trade live",
               group: "Markets",
               palette: true as const,
-              run: () => openPage("live"),
+              run: () => {
+                setLiveState((draft) => void (draft.account = "live"))
+                openPage("portfolio")
+              },
             },
           ],
         }))
@@ -471,18 +480,33 @@ export default Plugin.define({
       return new Set((data.rows ?? []).map((r) => r.ticker))
     }
 
-    /** Find markets: search, then add a market to this chat or open it in the panel. */
-    const openFind = async (sessionID: string, initial?: string) => {
-      const [chat, study] = await Promise.all([tickersOf({ sessionID }, sessionID), tickersOf({ sessionIDs: studyChats() }, sessionID)]).catch(
-        () => [new Set<string>(), new Set<string>()] as const,
-      )
+    /**
+     * Find markets: search, then add a market to this chat or open it in the panel. Outside a chat (home,
+     * Portfolio) the first market added starts a new chat about it.
+     */
+    const openFind = async (sessionID?: string, initial?: string) => {
+      const [chat, study] = await Promise.all([
+        sessionID ? tickersOf({ sessionID }, sessionID) : Promise.resolve(new Set<string>()),
+        tickersOf({ sessionIDs: studyChats() }, sessionID),
+      ]).catch(() => [new Set<string>(), new Set<string>()] as const)
+      let chatID = sessionID
       const add = async (ticker: string) => {
-        // Running the market command in this chat records the market in the chat, as if the trader opened it.
-        await call(() => rpc.run({ name: "market", input: ticker, sessionID }, locationOf(sessionID)))
+        const created = chatID
+          ? undefined
+          : await context.client.session.create({ title: ticker, location: { directory: context.data.location.default().directory } })
+        chatID ??= created?.id
+        const id = chatID!
+        // Running the market command in the chat records the market in it, as if the trader opened it.
+        await call(() => rpc.run({ name: "market", input: ticker, sessionID: id }, locationOf(id)))
         chat.add(ticker)
         setState((draft) => {
           draft.version++
         })
+        if (created) {
+          context.ui.dialog.clear()
+          context.ui.router.navigate({ type: "session", sessionID: id })
+        }
+        return id
       }
       context.ui.dialog.show(() => (
         <FindMarkets
@@ -494,16 +518,16 @@ export default Plugin.define({
           search={(query) => call(() => rpc.run({ name: "search", input: query, sessionID, quiet: true }, locationOf(sessionID))).then((r) => (r as Result).data as SearchData)}
           add={(ticker) =>
             void add(ticker).then(
-              () => context.ui.toast.show({ title: "Find markets", message: `Added ${ticker} to this chat.`, variant: "info" }),
+              () => context.ui.toast.show({ title: "Find markets", message: sessionID ? `Added ${ticker} to this chat.` : `Started a chat about ${ticker}.`, variant: "info" }),
               (cause: unknown) => context.ui.toast.show({ title: "Find markets", message: messageOf(cause), variant: "warning" }),
             )
           }
           open={(ticker) =>
-            void add(ticker).then(() => {
+            void add(ticker).then((id) => {
               context.ui.dialog.clear()
               if (!context.ui.panel.current()) openTabs(false)
               setState((draft) => {
-                draft.requests[sessionID] = { tab: "markets", open: ticker, at: Date.now() }
+                draft.requests[id] = { tab: "markets", open: ticker, at: Date.now() }
               })
             })
           }
@@ -540,7 +564,7 @@ export default Plugin.define({
         : undefined,
       openSession: (id) => context.ui.router.navigate({ type: "session", sessionID: id }),
       openThesis: (id) => openPage("thesis", { id }),
-      find: sessionID ? () => void openFind(sessionID) : undefined,
+      find: () => void openFind(sessionID),
       cancelOrder: (id) =>
         void call(() => rpc.limit({ id, action: "cancel" }, locationOf(sessionID))).catch((cause: unknown) =>
           context.ui.toast.show({ title: "Cancel", message: messageOf(cause), variant: "warning" }),
@@ -552,8 +576,104 @@ export default Plugin.define({
     const [home, setHome] = context.storage.store<{ lastSeen: Record<string, number> }>("aryabhata.home", { initial: { lastSeen: {} } })
     /** Where a page was opened from, so "‹ back" returns there. */
     let previous: ReturnType<typeof context.ui.router.current> | undefined
-    const [liveState, setLiveState] = context.storage.store<{ done: boolean; account: "paper" | "live" }>("aryabhata.live", { initial: { done: false, account: "paper" } })
-    const openPage = (name: "thesis" | "portfolio" | "live", data?: Record<string, string>) => {
+    const [liveState, setLiveState] = context.storage.store<{ account: "paper" | "live" }>("aryabhata.live", { initial: { account: "paper" } })
+
+    /**
+     * The live wallet's actions. The key is created or imported here in the TUI and written straight to the
+     * OS keychain; the server is only told to read the keychain again.
+     */
+    const walletActions = (): WalletActions => {
+      const connect = () =>
+        call(() => rpc.live({ action: "connect" }, locationOf())).catch((cause: unknown) =>
+          context.ui.toast.show({ title: "Wallet", message: messageOf(cause), variant: "warning" }),
+        )
+      const secret = (title: string, description: string, placeholder: string) =>
+        new Promise<string | undefined>((resolve) => {
+          context.ui.dialog.show(() => (
+            <SecretPrompt
+              context={context}
+              title={title}
+              description={description}
+              placeholder={placeholder}
+              submit={(value) => {
+                context.ui.dialog.clear()
+                resolve(value)
+              }}
+              close={() => {
+                context.ui.dialog.clear()
+                resolve(undefined)
+              }}
+            />
+          ))
+        })
+      return {
+        create: () =>
+          void (async () => {
+            const { createKey } = await import("@aryabhata/signer/keychain")
+            const made = await createKey()
+            await new Promise<void>((resolve) =>
+              context.ui.dialog.show(() => (
+                <RecoveryWords
+                  context={context}
+                  address={made.address}
+                  phrase={made.phrase}
+                  done={() => {
+                    context.ui.dialog.clear()
+                    resolve()
+                  }}
+                />
+              )),
+            )
+            await connect()
+          })().catch((cause: unknown) => context.ui.toast.show({ title: "Wallet", message: messageOf(cause), variant: "warning" })),
+        import: () =>
+          void (async () => {
+            const value = await secret(
+              "Import a wallet",
+              "Paste a private key (64 hex characters) or a seed phrase (12 or 24 words). It goes into your Mac's Keychain and is never shown to the desk.",
+              "private key or seed phrase",
+            )
+            if (!value) return
+            const { importKey } = await import("@aryabhata/signer/keychain")
+            const address = await importKey(value)
+            context.ui.toast.show({ title: "Wallet", message: `Imported ${address}. Connecting to Polymarket…`, variant: "info" })
+            await connect()
+          })().catch((cause: unknown) => context.ui.toast.show({ title: "Wallet", message: messageOf(cause), variant: "warning" })),
+        builder: () =>
+          void (async () => {
+            const key = await secret("Builder API key", "From polymarket.com → Settings → Builders: the API key.", "API key")
+            if (!key) return
+            const secretValue = await secret("Builder API key", "The secret shown with it.", "secret")
+            if (!secretValue) return
+            const passphrase = await secret("Builder API key", "The passphrase shown with it.", "passphrase")
+            if (!passphrase) return
+            const { saveBuilderKey } = await import("@aryabhata/signer/keychain")
+            await saveBuilderKey({ key: key.trim(), secret: secretValue.trim(), passphrase: passphrase.trim() })
+            await connect()
+          })().catch((cause: unknown) => context.ui.toast.show({ title: "Wallet", message: messageOf(cause), variant: "warning" })),
+        remove: () =>
+          void (async () => {
+            const sure = await context.ui.dialog.select({
+              title: "Remove this wallet from Aryabhata?",
+              options: [
+                { title: "Keep it", value: false },
+                { title: "Remove the key from the Keychain", value: true, description: "Funds stay on Polymarket. You need the key or the 12 words to use them again." },
+              ],
+            })
+            if (!sure) return
+            const { forgetKey } = await import("@aryabhata/signer/keychain")
+            await forgetKey()
+            await connect()
+          })().catch((cause: unknown) => context.ui.toast.show({ title: "Wallet", message: messageOf(cause), variant: "warning" })),
+        retry: () => void connect(),
+        cancel: (id) =>
+          void call(() => rpc.live({ action: "cancel", orderId: id }, locationOf())).then(
+            () => context.ui.toast.show({ title: "Live order", message: "Cancelled on Polymarket.", variant: "success" }),
+            (cause: unknown) => context.ui.toast.show({ title: "Live order", message: messageOf(cause), variant: "warning" }),
+          ),
+      }
+    }
+    const openPage = (name: "thesis" | "portfolio", data?: Record<string, string>) => {
       const route = context.ui.router.current()
       if (route.type !== "plugin") previous = { ...route }
       context.ui.dialog.clear()
@@ -732,67 +852,13 @@ export default Plugin.define({
             record={record.latest}
             back={back}
             cancelOrder={(id) => panelActions().cancelOrder(id)}
-            tradeLive={() => openPage("live")}
-            account={liveState.done ? liveState.account : "paper"}
+            tradeLive={() => setLiveState((draft) => void (draft.account = "live"))}
+            account={liveState.account}
             onAccount={(account) => setLiveState((draft) => void (draft.account = account))}
             live={live.latest}
-            liveDone={liveState.done}
-            cancelLive={(id) =>
-              void call(() => rpc.live({ action: "cancel", orderId: id }, locationOf())).then(
-                () => context.ui.toast.show({ title: "Live order", message: "Cancelled on Polymarket.", variant: "success" }),
-                (cause: unknown) => context.ui.toast.show({ title: "Live order", message: messageOf(cause), variant: "warning" }),
-              )
-            }
+            wallet={walletActions()}
             wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
             width={dimensions().width}
-            panel={tabsPanel({ sessionIDs: studyChats() }, "home")}
-          />
-        )
-      },
-    })
-
-    context.ui.router.register({
-      name: "live",
-      render: () => {
-        const dimensions = terminal
-        // The signer starts in another terminal: ask again every two seconds while this page is open.
-        const [tick, setTick] = createSignal(0)
-        const timer = setInterval(() => setTick((n) => n + 1), 2000)
-        onCleanup(() => clearInterval(timer))
-        const [data, { refetch }] = createResource(
-          () => state.version + tick() + 1,
-          () => call(() => rpc.page({ page: "live" }, locationOf())) as Promise<LiveData>,
-        )
-        const finish = () => {
-          if (!liveReady(data.latest)) return
-          setLiveState((draft) => {
-            draft.done = true
-            draft.account = "live"
-          })
-          openPage("portfolio")
-        }
-        context.keymap.layer(() => ({
-          commands: [
-            { title: "Back", group: "Trade live", bind: "escape", run: back },
-            { title: "Finish setup", group: "Trade live", bind: "ctrl+f", run: finish },
-          ],
-        }))
-        return (
-          <LiveSetupPage
-            context={context}
-            data={data.latest}
-            setup={(address) =>
-              call(() => rpc.live({ action: "setup", address }, locationOf())).then(
-                () => void refetch(),
-                (cause: unknown) => {
-                  context.ui.toast.show({ title: "Live account", message: messageOf(cause), variant: "warning" })
-                  throw cause
-                },
-              )
-            }
-            finish={finish}
-            back={back}
-            wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
             panel={tabsPanel({ sessionIDs: studyChats() }, "home")}
           />
         )

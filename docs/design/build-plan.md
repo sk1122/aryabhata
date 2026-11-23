@@ -653,15 +653,16 @@ trader runs. The harness never reads, stores or sends a private key.
    `sign` to the signer, then post the signed order to the Polymarket CLOB with the venue adapter.
 3. The same limits apply to live orders, plus the signer's caps.
 
-As built: Polymarket now settles in pUSD (Protocol V2), so cash is the address's pUSD on Polygon, read
-from a public RPC. The signer uses the unified SDK `@polymarket/client`, which works out the wallet type
-itself. The signer also posts and cancels orders: both need Polymarket API credentials, which are
-secrets too, so they stay in the signer with the key. Its messages are `status`, `place` (sign and post),
-`cancel` and `orders`; it refuses approvals older than two minutes, and what it spent today survives a
-restart. `--test` makes a throwaway key and signs locally without contacting Polymarket. Polymarket
-takes limit orders only, so "at market" is a limit at the last book level the preview walks. Orders
-always ask, even in auto-accept mode. Setup lives at ctrl+p → Trade live (or Portfolio → Live);
-`ctrl+f` finishes it.
+As built, changed at the trader's request: there is no separate signer process. Portfolio → Live
+offers Create a wallet or Import a private key or seed phrase. The TUI writes the key straight to the OS
+keychain (`Bun.secrets`, `@aryabhata/signer/keychain`); the server reads it from there to sign with the
+unified SDK `@polymarket/client`, and the key never reaches the agent, a file or a log. Create shows the
+12 recovery words once; a new wallet is a Polymarket Deposit Wallet and needs a Builder API key once to
+deploy, which is kept in the keychain too. The caps ($50 an order, $200 a day, `~/.config/aryabhata/wallet.json`)
+and the two-minute approval window stay, and what was spent today survives a restart. Polymarket now
+settles in pUSD (Protocol V2), so cash is the wallet's pUSD on Polygon, read from a public RPC. Polymarket
+takes limit orders only, so "at market" is a limit at the last book level the preview walks. Orders always
+ask, even in auto-accept mode.
 
 ### End-to-end check
 

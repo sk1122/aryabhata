@@ -114,7 +114,6 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 
 | File | Change | Why |
 | --- | --- | --- |
-| `packages/cli/src/commands/commands.ts`, `src/index.ts`, `src/commands/handlers/signer.ts` (new), `package.json` | New command `aryabhata signer [--test]`: starts `@aryabhata/signer` as its own process (outside the CLI's preloads) and waits for it | The trader starts the signer and types the key into it; the key never enters the harness |
 | `packages/tui/src/routes/session/index.tsx` | Permissions with action `order` always ask, even in auto-accept mode; the `order` tool reads as "Live buy $5 TICKER" or "Paper …" | Real money must never be placed without the trader choosing Place |
 | `packages/tui/src/routes/session/permission.tsx`, `trade-card.tsx` | The card's `confirm` field names the Place button ("Place order" or "Place paper order") | Live and paper cards say which account they spend |
 

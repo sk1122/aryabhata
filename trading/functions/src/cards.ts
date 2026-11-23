@@ -118,12 +118,12 @@ function liveLimits(live: LiveCheck, pay: number, event: string, thesis: string 
   return [
     { label: "Event", value: `${pct(live.event.before)} to ${pct(live.event.after)}`, note: `of ${pct(live.event.limit)} · ${event}` },
     { label: "Cash", value: live.cash === undefined ? "unknown" : `${usd(live.cash)} pUSD`, note: "on your Polymarket account" },
-    { label: "Signer cap", value: `${usd(pay)} of ${usd(live.caps.order)}`, note: "per order" },
-    { label: "Today", value: `${usd(day)} of ${usd(live.caps.day)}`, note: "the signer refuses more" },
+    { label: "Your cap", value: `${usd(pay)} of ${usd(live.caps.order)}`, note: "per order" },
+    { label: "Today", value: `${usd(day)} of ${usd(live.caps.day)}`, note: "orders above it are refused" },
     { label: "Thesis", value: thesis ?? "none", action: "thesis" as const },
     ...(live.event.after > live.event.limit ? [{ label: "Over a limit", value: `the event would be ${pct(live.event.after)} of your live account`, tone: "error" as const }] : []),
     ...(live.cash !== undefined && pay > live.cash ? [{ label: "Not enough cash", value: `${usd(pay)} is more than your ${usd(live.cash)}`, tone: "error" as const }] : []),
-    ...(pay > live.caps.order || day > live.caps.day ? [{ label: "Signer will refuse", value: "above its cap", tone: "error" as const }] : []),
+    ...(pay > live.caps.order || day > live.caps.day ? [{ label: "Will be refused", value: "above your cap", tone: "error" as const }] : []),
   ]
 }
 

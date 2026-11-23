@@ -15,7 +15,7 @@ export function liveAccount(world: World): Account | undefined {
 
 /** Makes this address the live account and reads its positions once. */
 export async function liveSetup(world: World, address: string) {
-  const ref = address.trim()
+  const ref = address.trim().toLowerCase()
   if (!/^0x[0-9a-fA-F]{40}$/.test(ref)) throw new FnError("That is not a Polymarket address (0x and 40 hex characters).")
   // One live account: an earlier one stays as a watched wallet.
   world

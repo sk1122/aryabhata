@@ -112,7 +112,6 @@
       },
       "dependencies": {
         "@agentclientprotocol/sdk": "1.6.0",
-        "@aryabhata/signer": "workspace:*",
         "@clack/core": "1.0.0-alpha.1",
         "@clack/prompts": "1.0.0-alpha.1",
         "@effect/platform-node": "catalog:",
@@ -1058,9 +1057,6 @@
     "trading/signer": {
       "name": "@aryabhata/signer",
       "version": "0.0.0",
-      "bin": {
-        "aryabhata-signer": "./src/main.ts",
-      },
       "dependencies": {
         "@polymarket/client": "0.20.0",
         "viem": "2.58.2",
@@ -1077,6 +1073,7 @@
       "dependencies": {
         "@aryabhata/functions": "workspace:*",
         "@aryabhata/plugin": "workspace:*",
+        "@aryabhata/signer": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/theme": "workspace:*",
         "@opentui/core": "catalog:",

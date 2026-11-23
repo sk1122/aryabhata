@@ -17,13 +17,12 @@ Polymarket is the first venue.
 
 ## Live trading
 
-Live orders go through a separate signer that you run. Aryabhata never reads, stores or sends a private key.
+Open Portfolio → **Live** (or `ctrl+p` → **Trade live**) and either:
 
-1. In Aryabhata, open `ctrl+p` → **Trade live** and enter your public Polymarket address (polymarket.com/settings). Your balance and positions show in Portfolio → Live.
-2. In another terminal, run `aryabhata signer` (in this repo: `bun run dev signer`) and type your key into it. It keeps the key in memory only and refuses any order above its caps ($50 an order, $200 a day by default; edit `~/.config/aryabhata/signer.json`).
-3. Every live order shows the same card as paper, headed ORDER, with Cancel selected. Nothing is placed until you choose **Place order**.
+- **Create a wallet**: Aryabhata makes a key, shows its 12 recovery words once, and deploys a Polymarket deposit wallet (this needs a Builder API key once, from polymarket.com → Settings → Builders). Deposit to the address it shows.
+- **Import a private key or seed phrase**: for example the key behind your polymarket.com account, to trade its balance here.
 
-`aryabhata signer --test` runs the signer with a throwaway key that signs locally and sends nothing to Polymarket.
+The key is kept in your Mac's Keychain and never shown to the desk. Every live order shows the same card as paper, headed ORDER, with Cancel selected; nothing is placed until you choose **Place order**. Orders above $50, or above $200 in a day, are refused (change this in `~/.config/aryabhata/wallet.json`).
 
 ## Run it
 
@@ -47,7 +46,7 @@ Connect a model with `/connect` on first run.
 | `trading/functions` | Commands, widgets, page data and order cards from one definition |
 | `trading/agents` | Desk, researcher and analyst agents |
 | `trading/tui` | Pages, the right panel and Find markets |
-| `trading/signer` | Separate signer process for live orders |
+| `trading/signer` | Keychain wallet and live orders on Polymarket |
 | `docs/design` | Build plan and data plan for the screens |
 | `PATCHES.md` | Every change made to the engine |
 

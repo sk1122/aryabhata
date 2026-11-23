@@ -17,6 +17,7 @@
   "dependencies": {
     "@aryabhata/functions": "workspace:*",
     "@aryabhata/plugin": "workspace:*",
+    "@aryabhata/signer": "workspace:*",
     "@opencode/plugin": "workspace:*",
     "@opencode/theme": "workspace:*",
     "@opentui/core": "catalog:",

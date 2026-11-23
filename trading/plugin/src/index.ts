@@ -1,7 +1,7 @@
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, liveImpact, livePage, liveSetup, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
-import { ask as askSigner } from "@aryabhata/signer"
+import { defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
+import { cancelOrder, openOrders, placeOrder, reconnect, walletStatus } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
@@ -155,11 +155,18 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         live: (input, context) =>
           Effect.tryPromise({
             try: async (): Promise<unknown> => {
-              if (input.action === "setup") return json(await liveSetup(world, input.address))
-              if (input.action === "status") return json(await signerStatus().catch((error: Error) => ({ running: false, reason: error.message })))
-              const reply = await askSigner({ type: "cancel", orderId: input.orderId })
-              if (reply.type !== "cancelled") throw new FnError(reply.type === "refused" ? reply.reason : "the signer gave no answer")
-              return { cancelled: reply.orderId }
+              if (input.action === "status") return json(await walletStatus())
+              if (input.action === "connect") {
+                // The TUI has just saved, replaced or removed the key in the keychain: read it again, and
+                // make its Polymarket wallet the live account.
+                reconnect()
+                const status = await walletStatus()
+                if (status.state === "ready") await liveSetup(world, status.wallet)
+                if (status.state === "none") world.accounts().filter((a) => a.label === "live").forEach((a) => world.addAccount({ venue: a.venue, ref: a.ref }))
+                return json(status)
+              }
+              await cancelOrder(input.orderId)
+              return { cancelled: input.orderId }
             },
             catch: (cause) => cause,
           }).pipe(
@@ -179,15 +186,17 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
     const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" | "live" }): Effect.Effect<void> =>
       registration.events.emit("changed", data).pipe(Effect.ignore)
 
-    /** Portfolio's Live view: the account from public data, plus the signer's state and open orders. */
+    /** Portfolio's Live view: the account from public data, plus the wallet's state and open orders. */
     const readLive = async () => {
+      const wallet = await walletStatus()
+      // A wallet set up earlier is the live account, even if the account row was lost or never labelled.
+      if (wallet.state === "ready" && !liveAccount(world)) await liveSetup(world, wallet.wallet)
       const page = await livePage(world)
-      const signer = await signerStatus().catch((error: Error) => ({ running: false as const, reason: error.message }))
-      const orders = signer.running ? await askSigner({ type: "orders" }).catch(() => undefined) : undefined
+      const orders = wallet.state === "ready" ? await openOrders().catch(() => []) : []
       return {
         ...page,
-        signer,
-        orders: (orders?.type === "orders" ? orders.orders : []).map((o) => {
+        wallet,
+        orders: orders.map((o) => {
           const listed = world.storedTicker(`polymarket:${o.tokenId}`)
           return { ...o, ticker: listed?.ticker, question: listed ? String(listed.terms.question ?? listed.name) : o.tokenId, outcome: listed?.outcome ?? undefined }
         }),
@@ -510,7 +519,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             usd: Schema.optional(Schema.Number.annotate({ description: "Dollars to spend, instead of shares" })),
             limitPrice: Schema.optional(Schema.Number.annotate({ description: "Rest the order at this price (0.01 to 0.99) instead of filling at market" })),
             thesis: Schema.optional(Schema.String.annotate({ description: "Thesis id this trade expresses" })),
-            account: Schema.optional(Schema.Literals(["paper", "live"]).annotate({ description: "paper (default) or live: real money through the trader's signer" })),
+            account: Schema.optional(Schema.Literals(["paper", "live"]).annotate({ description: "paper (default) or live: real money from the trader's wallet" })),
           }),
           execute: (input, context) =>
             Effect.gen(function* () {
@@ -519,8 +528,8 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
               if (!instrumentId || instrumentId.startsWith("user:")) return yield* fail(new Error(`unknown market ${input.ticker}`))
               const limit = input.limitPrice
               if (limit !== undefined && !(limit > 0 && limit < 1)) return yield* fail(new Error("a limit price is between 0.01 and 0.99"))
-              // A live order needs the signer running before the card is worth showing.
-              const signer = live ? yield* Effect.tryPromise({ try: () => signerStatus(), catch: fail }) : undefined
+              // A live order needs a wallet ready to trade before the card is worth showing.
+              const signer = live ? yield* Effect.tryPromise({ try: () => readyWallet(), catch: fail }) : undefined
               // A limit order in dollars buys as many shares as the dollars cover at the limit.
               const shares = limit !== undefined && input.shares === undefined && input.usd !== undefined ? Math.floor(input.usd / limit) : input.shares
               const order: { instrumentId: string; side: "buy" | "sell"; shares?: number; usd?: number; thesisId?: string } = {
@@ -568,18 +577,14 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
                 // walks, so it fills now at the prices the card showed and no worse.
                 const price = limit ?? preview.levels.at(-1)?.price
                 if (price === undefined) return yield* fail(new Error("the book has no price to fill at"))
-                const reply = yield* Effect.tryPromise({
-                  try: () =>
-                    askSigner({
-                      type: "place",
-                      order: { tokenId: nativeToken(instrumentId), side: input.side, shares: Math.floor(preview.shares * 100) / 100, limitPrice: price, approvedAt: Date.now() },
-                    }),
-                  catch: fail,
+                const shares = Math.floor(preview.shares * 100) / 100
+                const placed = yield* Effect.tryPromise({
+                  try: () => placeOrder({ tokenId: nativeToken(instrumentId), side: input.side, shares, limitPrice: price, approvedAt: Date.now() }),
+                  catch: (cause) => fail(new Error(`Not placed: ${cause instanceof Error ? cause.message : String(cause)}`)),
                 })
-                if (reply.type !== "placed") return yield* fail(new Error(reply.type === "refused" ? `Not placed: ${reply.reason}` : "Not placed: the signer gave no answer"))
                 yield* changed({ sessionID: context.sessionID, kind: "live" })
                 return {
-                  content: `Live order ${reply.orderId} ${reply.test ? "signed with a test key and not posted" : `placed on Polymarket (${reply.status})`}: ${input.side} ${Math.floor(preview.shares * 100) / 100} ${preview.ticker} at ${(price * 100).toFixed(1)}¢ or better.`,
+                  content: `Live order ${placed.orderId} placed on Polymarket (${placed.status}): ${input.side} ${shares} ${preview.ticker} at ${(price * 100).toFixed(1)}¢ or better.`,
                 }
               }
               if (limit !== undefined) {
@@ -731,12 +736,12 @@ function textOf(message: { content: unknown }) {
   return message.content.flatMap((part: { type?: string; text?: string }) => (part.type === "text" && part.text ? [part.text] : [])).join(" ")
 }
 
-/** The signer's state, or a rejection saying how to start it. Short timeout: the signer is local. */
-async function signerStatus() {
-  const reply = await askSigner({ type: "status" }, 3000)
-  if (reply.type !== "status") throw new Error("the signer gave no status")
-  if (!reply.ready) throw new Error("the signer is starting; try again in a moment")
-  return { running: true as const, address: reply.address, signer: reply.signer, test: reply.test, caps: reply.caps, spentToday: reply.spentToday }
+/** The wallet ready to trade, or a rejection saying what is missing. */
+async function readyWallet() {
+  const status = await walletStatus()
+  if (status.state === "ready") return status
+  if (status.state === "none") throw new Error("No wallet yet: add one in Portfolio → Live.")
+  throw new Error(status.reason)
 }
 
 /** A Polymarket token id from an instrument id. */
