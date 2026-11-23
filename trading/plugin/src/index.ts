@@ -349,9 +349,25 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             ),
         })
 
-      add("market_search", "search", Schema.Struct({ query: Schema.String.annotate({ description: "Words to search for" }) }), (i) => i.query)
+      const IncludeClosed = Schema.optional(
+        Schema.Boolean.annotate({ description: "Also show closed, resolved or expired markets. Only when the trader explicitly asks for them." }),
+      )
+      add(
+        "market_search",
+        "search",
+        Schema.Struct({
+          query: Schema.String.annotate({ description: "Words to search for" }),
+          tags: Schema.optional(
+            Schema.Array(Schema.String).annotate({
+              description: "Keep events with any of these topic tags, as shown on results (e.g. Politics, Crypto, Economy, Geopolitics, Commodities)",
+            }),
+          ),
+          include_closed: IncludeClosed,
+        }),
+        (i) => [i.query, ...(i.tags ?? []).map((t) => `#${t.trim().replace(/\s+/g, "-")}`), i.include_closed ? "--closed" : ""].filter(Boolean).join(" "),
+      )
       add("market_details", "market", Schema.Struct({ ticker: Ticker }), (i) => i.ticker)
-      add("market_event", "event", Schema.Struct({ ticker: Ticker }), (i) => i.ticker)
+      add("market_event", "event", Schema.Struct({ ticker: Ticker, include_closed: IncludeClosed }), (i) => `${i.ticker}${i.include_closed ? " --closed" : ""}`)
       add(
         "market_chart",
         "chart",

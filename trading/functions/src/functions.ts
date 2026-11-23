@@ -4,7 +4,7 @@ import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
 import { downsample, fill } from "./math"
 import { buy, paper, risk, sell } from "./paper"
-import { cardText, event, explored, groupCard, map, questionOf, type GroupCard } from "./research"
+import { cardText, event, explored, filtersOf, groupCard, map, questionOf, shown, type GroupCard } from "./research"
 import { claim, custom, evidence, forecast, record, thesis, view } from "./views"
 
 export interface SearchData {
@@ -17,38 +17,44 @@ export interface SearchData {
 export const search: Fn<SearchData> = {
   name: "search",
   title: "Search markets",
-  usage: "<words>",
+  usage: "<words> [#tag] [--closed]",
   description: "Find markets by name; pick one to open it",
   instrument: "none",
   tool: {
     name: "market_search",
     description:
-      "Search prediction markets by words. Returns events, most traded first; each lists its markets (dates, values or options) with tickers and YES prices.",
+      "Search prediction markets by words. Returns events still trading, most traded first, each with its topic tags; each lists its markets (dates, values or options) with tickers and YES prices. Filter by tags; include closed, resolved or expired markets only when the trader explicitly asks for them.",
   },
   async run({ args }, world) {
-    const query = args.join(" ")
-    if (!query) throw new FnError("Type what to look for, e.g. /search fed rate cut")
-    const found = await world.search(query, { limit: 10, activeOnly: true })
+    const filters = filtersOf(args)
+    const query = filters.words.join(" ")
+    if (!query) throw new FnError("Type what to look for, e.g. /search fed rate cut #economy")
+    const found = await world.search(query, { limit: 10, includeClosed: filters.closed, tags: filters.tags })
     const yes = [...Map.groupBy(found, (i) => i.eventId ?? i.id).values()].map(
       (outcomes) => outcomes.find((o) => o.outcome?.toLowerCase() === "yes") ?? outcomes[0]!,
     )
     const byGroup = Map.groupBy(yes, (i) => i.group?.id ?? i.id)
-    const groups = await Promise.all(
+    const cards = await Promise.all(
       [...byGroup.values()].map(async (members) => {
         const first = members[0]!
-        const card = await groupCard(
+        const full = await groupCard(
           world,
           first.group ?? { id: first.id, title: questionOf(first), exclusive: false },
           members.map((m) => ({ label: members.length > 1 ? m.group?.label : undefined, instrument: m })),
         )
-        return { ...card, ticker: card.rows[0]!.ticker }
+        return shown(full, filters.closed).card
       }),
     )
+    // An event whose every market has stopped trading is left out unless closed markets were asked for.
+    const groups = cards.filter((card) => card.rows.length).map((card) => ({ ...card, ticker: card.rows[0]!.ticker }))
+    const scope = [filters.tags.length ? `tagged ${filters.tags.join(" or ")}` : "", filters.closed ? "including closed" : "still trading"].filter(Boolean).join(", ")
     const when = groups[0]?.asOf ?? new Date()
     return {
       title: `Search “${query}”`,
       notice: `${groups.length} events for “${query}”`,
-      text: [`Events matching "${query}", most traded first (prices as of ${asOf(when)}):`, ...groups.map(cardText)].join("\n"),
+      text: groups.length
+        ? [`Events matching "${query}" (${scope}), most traded first (prices as of ${asOf(when)}):`, ...groups.map(cardText)].join("\n")
+        : `No events matching "${query}" (${scope}).${filters.closed ? "" : " Closed or resolved ones are hidden unless asked for."}`,
       data: { query, groups: groups.map(({ asOf: _, ...g }) => g), asOf: when.toISOString() },
     }
   },

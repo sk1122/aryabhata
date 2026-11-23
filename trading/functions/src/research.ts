@@ -10,6 +10,8 @@ export interface GroupRow {
   mid?: number
   endDate?: string
   active: boolean
+  /** Still trading: marked active and with a live order book now. A flag can lag a resolution by hours. */
+  trading: boolean
 }
 
 /** Related markets laid out the way they are read: by date, by value, or as options. */
@@ -21,6 +23,8 @@ export interface GroupCard {
   volume?: number
   volume24h?: number
   rows: GroupRow[]
+  /** The venue's topic tags for the event (Politics, Crypto, Commodities...). */
+  tags: string[]
 }
 
 /** Builds a card from a group's markets: picks a label for each, prices them, orders them by shape. */
@@ -31,6 +35,7 @@ export async function groupCard(
 ): Promise<GroupCard & { asOf: Date }> {
   const quotes = members.length ? await world.quotes(members.map((m) => m.instrument.id)) : []
   const mids = new Map(quotes.map((q) => [q.instrumentId, midOf(q)]))
+  const booked = new Set(quotes.filter((q) => q.bid !== undefined || q.ask !== undefined).map((q) => q.instrumentId))
   const shape = groupShape(members.map((m) => m.label))
   const rows = members.map(
     (m): GroupRow => ({
@@ -39,6 +44,7 @@ export async function groupCard(
       mid: mids.get(m.instrument.id),
       endDate: typeof m.instrument.terms.endDate === "string" ? m.instrument.terms.endDate : undefined,
       active: m.instrument.active,
+      trading: m.instrument.active && booked.has(m.instrument.id),
     }),
   )
   const ordered =
@@ -47,7 +53,26 @@ export async function groupCard(
       : shape === "numbers"
         ? rows.sort((a, b) => (labelValue(a.label) ?? 0) - (labelValue(b.label) ?? 0))
         : rows.sort((a, b) => (b.mid ?? -1) - (a.mid ?? -1))
-  return { ...group, shape, rows: ordered, asOf: quotes[0]?.asOf ?? new Date() }
+  const tags = members.flatMap((m) => (Array.isArray(m.instrument.terms.tags) ? (m.instrument.terms.tags as string[]) : []))
+  return { ...group, shape, rows: ordered, tags: [...new Set(tags)], asOf: quotes[0]?.asOf ?? new Date() }
+}
+
+/**
+ * Filters typed after a search or a ticker: "--closed" also shows closed, resolved and expired markets
+ * (they are hidden unless asked for), and "#crypto" or "#hit-price" keeps events with that tag.
+ */
+export function filtersOf(args: string[]) {
+  return {
+    words: args.filter((a) => a !== "--closed" && !a.startsWith("#")),
+    closed: args.includes("--closed"),
+    tags: args.filter((a) => a.startsWith("#") && a.length > 1).map((a) => a.slice(1)),
+  }
+}
+
+/** The rows a card shows: all of them when closed markets were asked for, otherwise those still trading. */
+export function shown<C extends GroupCard>(card: C, closed: boolean) {
+  const rows = closed ? card.rows : card.rows.filter((r) => r.trading)
+  return { card: { ...card, rows }, hidden: card.rows.length - rows.length }
 }
 
 /** A market's question: the venue's, or its name without the outcome. */
@@ -55,9 +80,10 @@ export const questionOf = (instrument: Listed) => String(instrument.terms.questi
 
 /** How a card reads as text for the agent. */
 export function cardText(card: GroupCard) {
-  if (card.rows.length === 1) return `${card.rows[0]!.ticker}  YES ${price(card.rows[0]!.mid)}  ${card.title}`
+  const tags = card.tags.length ? `  [${card.tags.slice(0, 5).join(", ")}]` : ""
+  if (card.rows.length === 1) return `${card.rows[0]!.ticker}  YES ${price(card.rows[0]!.mid)}  ${card.title}${tags}`
   const kind = { dates: "a ladder over dates", numbers: "a ladder over values", options: card.exclusive ? "options, exactly one resolves YES" : "separate markets" }[card.shape]
-  return [`${card.title} (${kind}${card.volume ? `, $${compact(card.volume)} traded` : ""}):`, ...card.rows.map((r) => `  ${price(r.mid).padStart(6)}  ${r.label}  [${r.ticker}]`)].join("\n")
+  return [`${card.title} (${kind}${card.volume ? `, $${compact(card.volume)} traded` : ""})${tags}:`, ...card.rows.map((r) => `  ${price(r.mid).padStart(6)}  ${r.label}  [${r.ticker}]`)].join("\n")
 }
 
 export interface EventCardData extends GroupCard {
@@ -74,19 +100,22 @@ export const event: Fn<EventCardData> = {
   instrument: "optional",
   tool: {
     name: "market_event",
-    description: "All markets of the event a ticker belongs to (a date ladder, a price ladder or a set of options), with YES prices.",
+    description:
+      "All markets of the event a ticker belongs to (a date ladder, a price ladder or a set of options), with YES prices. Only rungs still trading are shown; settled or expired ones only when the trader asks for them (include_closed).",
   },
   async run({ instrumentId, args }, world) {
+    const filters = filtersOf(args)
     const groupId = args.find((a) => a.includes(":group:")) ?? (instrumentId ? world.groupOf(instrumentId) : undefined)
     if (!groupId) throw new FnError(instrumentId ? "This market is not part of a larger event" : "Pick a market first: /search fed rate")
     const group = world.group(groupId)
     if (!group) throw new FnError("That event is not stored yet; search for it first")
-    const card = await groupCard(world, group, group.members)
+    const full = await groupCard(world, group, group.members)
+    const { card, hidden } = shown(full, filters.closed)
     const focus = instrumentId ? group.members.find((m) => m.instrument.id === instrumentId)?.instrument.ticker : undefined
     return {
       title: group.title,
       notice: `${group.title}: ${card.rows.length} markets`,
-      text: `${cardText(card)}\nPrices as of ${asOf(card.asOf)}.`,
+      text: `${cardText(card)}\nPrices as of ${asOf(card.asOf)}.${hidden ? ` ${hidden} settled, expired or untraded rungs hidden (ask for closed markets to see them).` : ""}`,
       data: { ...card, focus, asOf: card.asOf.toISOString() },
     }
   },

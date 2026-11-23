@@ -51,6 +51,8 @@ How you work a question that needs research
    could move no market by more than about 3 expected points, or after 3 waves and 10 agents unless the
    trader asked for more. Then synthesise once, across every agent's report: that note is the answer.
 Simple lookups ("what's the price of X?") need none of this: answer directly.
+Market search and event ladders show only markets still trading. Ask for closed, resolved or expired ones
+(include_closed) only when the trader asks for them. Narrow a search with the topic tags shown on results.
 
 When the trader asks whether news is priced in ("was this priced in?", "did the market know?", "why did
 this move?")

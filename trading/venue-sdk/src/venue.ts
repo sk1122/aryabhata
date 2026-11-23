@@ -32,8 +32,13 @@ export type Capability = keyof Capabilities
 
 export interface SearchOptions {
   limit?: number
+  /** Only markets still trading. Defaults to the opposite of includeClosed. */
   activeOnly?: boolean
+  /** Also return closed, resolved and expired markets; only when they are asked for. */
+  includeClosed?: boolean
   category?: string
+  /** Event tags to keep (any of them), by name or slug: "crypto", "Commodities", "hit-price". */
+  tags?: string[]
 }
 
 /**

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import path from "path"
 import { recordedFetch } from "@aryabhata/venue-sdk"
 import { runVenueContract } from "@aryabhata/venue-sdk/contract"
-import { POLYMARKET, PolymarketVenue } from "../src"
+import { POLYMARKET, PolymarketVenue, trading } from "../src"
 
 // Offline: every request is answered from fixtures/polymarket.json.
 // Re-record against the live API with `RECORD=1 bun test`.
@@ -32,14 +32,14 @@ describe("polymarket mapping", () => {
   })
 
   test("instrument terms carry the resolution details", async () => {
-    const [first] = await venue.search("fed rate", { limit: 1 })
+    const [first] = await venue.search("fed rate", { limit: 1, includeClosed: true })
     const instrument = await venue.instrument(first!.id)
     expect(instrument.terms).toMatchObject({ question: expect.any(String), conditionId: expect.any(String) })
     expect(typeof instrument.terms.endDate).toBe("string")
   })
 
   test("quotes come from the book: bid below ask, mid between them", async () => {
-    const [first] = await venue.search("fed rate", { limit: 1 })
+    const [first] = await venue.search("fed rate", { limit: 1, includeClosed: true })
     const [quote] = await venue.quotes([first!.id])
     const book = await venue.book(first!.id)
     expect(quote!.bid).toBe(book.bids[0]!.price)
@@ -59,7 +59,7 @@ describe("polymarket mapping", () => {
 
 describe("polymarket history", () => {
   test("a range longer than the CLOB's window still returns points, all inside the range", async () => {
-    const [first] = await venue.search("fed rate", { limit: 1 })
+    const [first] = await venue.search("fed rate", { limit: 1, includeClosed: true })
     const to = new Date("2026-11-22T00:00:00Z")
     const from = new Date(to.getTime() - 30 * 86_400_000)
     const candles = await venue.history(first!.id, { from, to }, "6h")
@@ -97,5 +97,15 @@ describe("polymarket positions", () => {
       expect(fill.price >= 0 && fill.price <= 1).toBe(true)
       expect(fill.instrumentId.startsWith("polymarket:")).toBe(true)
     }
+  })
+})
+
+describe("which markets still trade", () => {
+  const future = new Date(Date.now() + 86_400_000).toISOString()
+  test("a rung that stopped taking orders, closed or passed its end date does not trade", () => {
+    expect(trading({ active: true, closed: false, acceptingOrders: true, endDate: future })).toBe(true)
+    expect(trading({ active: true, closed: false, acceptingOrders: false, endDate: future })).toBe(false)
+    expect(trading({ active: true, closed: true, acceptingOrders: true, endDate: future })).toBe(false)
+    expect(trading({ active: true, closed: false, acceptingOrders: true, endDate: "2026-01-01T00:00:00Z" })).toBe(false)
   })
 })

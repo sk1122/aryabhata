@@ -46,7 +46,7 @@ export function FindMarkets(props: {
   const keep = (market: Group["rows"][number]) => {
     if (store.filter === "month") return Boolean(market.endDate && Date.parse(market.endDate) < monthEnd)
     if (store.filter === "study") return props.study.has(market.ticker)
-    return market.active !== false
+    return market.trading !== false
   }
   const groups = createMemo(() =>
     store.groups.map((g) => ({ ...g, rows: g.rows.filter(keep) })).filter((g) => g.rows.length > 0),
@@ -165,7 +165,7 @@ export function FindMarkets(props: {
       <box border borderColor={t().border.base} paddingLeft={1} paddingRight={1}>
         <input
           ref={(node: InputRenderable) => (input = node)}
-          placeholder="Search Polymarket: fed december, oil above 100…"
+          placeholder="Search Polymarket: fed december, oil #commodities (--closed for settled ones)"
           value={store.query}
           onInput={(value: string) => setStore("query", value)}
           textColor={t().text.base}
@@ -226,6 +226,9 @@ export function FindMarkets(props: {
                       </text>
                       <text fg={t().text.base} wrapMode="word" flexGrow={1} minWidth={0}>
                         <b>{row.group.title}</b>
+                        <Show when={row.group.tags.length}>
+                          <span style={{ fg: t().text.faint }}>{`  ${row.group.tags.slice(0, 3).map((tag) => `#${tag.toLowerCase().replace(/\s+/g, "-")}`).join(" ")}`}</span>
+                        </Show>
                       </text>
                       <text wrapMode="none" flexShrink={0}>
                         <span style={{ fg: t().text.faint }}>{`${row.group.rows.length} market${row.group.rows.length === 1 ? "" : "s"} · ${ends(row.group)}`}</span>

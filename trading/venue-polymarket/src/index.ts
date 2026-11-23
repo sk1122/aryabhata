@@ -77,22 +77,21 @@ export class PolymarketVenue implements Venue {
    * `limit` counts events (groups), not instruments.
    */
   async search(query: string, opts?: SearchOptions) {
+    const active = opts?.activeOnly ?? !opts?.includeClosed
+    const wanted = (opts?.tags ?? []).map(tagKey)
     const url = new URL(`${POLYMARKET.gamma}/public-search`)
     url.searchParams.set("q", query)
-    url.searchParams.set("limit_per_type", String(Math.max(opts?.limit ?? 10, 20)))
-    if (opts?.activeOnly) url.searchParams.set("events_status", "active")
+    // A tag filter drops events after the search, so ask for more to filter from.
+    url.searchParams.set("limit_per_type", String(Math.max(opts?.limit ?? 10, wanted.length ? 50 : 20)))
+    if (active) url.searchParams.set("events_status", "active")
     const found = await this.get<{ events?: GammaEvent[] }>(url)
     return (found.events ?? [])
-      .filter((event) => !opts?.activeOnly || event.closed !== true)
+      .filter((event) => !active || event.closed !== true)
+      .filter((event) => !wanted.length || (event.tags ?? []).some((tag) => wanted.includes(tagKey(tag.slug ?? tag.label)) || wanted.includes(tagKey(tag.label))))
       .sort((a, b) => activity(b) - activity(a))
       .slice(0, opts?.limit ?? 10)
-      .flatMap((event) => {
-        const markets = event.markets ?? []
-        // Past rungs of a date ladder are settled; show only what still trades when anything does.
-        const open = markets.filter((market) => market.closed !== true)
-        return (opts?.activeOnly && open.length ? open : markets).flatMap((market) => instruments(market, event))
-      })
-      .filter((i) => !opts?.activeOnly || i.active)
+      .flatMap((event) => (event.markets ?? []).flatMap((market) => instruments(market, event)))
+      .filter((i) => !active || i.active)
   }
 
   /** The busiest open events of the day, their open markets ranked by how far the price moved in a day. */
@@ -323,7 +322,7 @@ function instruments(market: GammaMarket, event?: GammaEvent): Instrument[] {
     eventId: eventId(market.conditionId),
     outcome: outcomes[index],
     terms: terms(market, event),
-    active: market.active === true && market.closed !== true,
+    active: trading(market),
     group: event
       ? {
           id: `${VENUE}:group:${event.id}`,
@@ -367,6 +366,7 @@ function terms(market: GammaMarket, event?: GammaEvent) {
     eventTitle: event?.title,
     eventSlug: event?.slug,
     category: categoryOf(event),
+    tags: tagsOf(event),
     endDate: market.endDate,
     resolutionSource: market.resolutionSource,
     description: market.description,
@@ -377,6 +377,22 @@ function terms(market: GammaMarket, event?: GammaEvent) {
     feeSchedule: market.feeSchedule,
   }
 }
+
+/**
+ * Whether a market still trades. Polymarket marks a touched or settled rung closed only once resolution
+ * starts, and stops accepting orders first; one past its end date is waiting to settle.
+ */
+export function trading(market: Pick<GammaMarket, "active" | "closed" | "acceptingOrders" | "endDate">) {
+  if (market.active !== true || market.closed === true || market.acceptingOrders === false) return false
+  return !market.endDate || Date.parse(market.endDate) > Date.now()
+}
+
+/** An event's topic tags, without Polymarket's display flags. */
+function tagsOf(event?: GammaEvent) {
+  return (event?.tags ?? []).map((tag) => tag.label).filter((label) => !/rewards|deprec|hide from/i.test(label))
+}
+
+const tagKey = (text: string) => text.trim().toLowerCase().replace(/[\s_]+/g, "-")
 
 /** The first tag that names a topic rather than a promotion. */
 function categoryOf(event?: GammaEvent) {
@@ -407,6 +423,7 @@ interface GammaMarket {
   clobTokenIds?: string
   active?: boolean
   closed?: boolean
+  acceptingOrders?: boolean
   closedTime?: string
   updatedAt?: string
   umaResolutionStatus?: string

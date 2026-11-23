@@ -145,3 +145,11 @@ describe("math", () => {
     expect(blockArea([], 3, 1)).toEqual(["   "])
   })
 })
+
+describe("search filters", () => {
+  test("#tags and --closed are read off the words", async () => {
+    const { filtersOf } = await import("../src/research")
+    expect(filtersOf(["gold", "#commodities", "hit", "--closed"])).toEqual({ words: ["gold", "hit"], closed: true, tags: ["commodities"] })
+    expect(filtersOf(["fed", "cut"])).toEqual({ words: ["fed", "cut"], closed: false, tags: [] })
+  })
+})
