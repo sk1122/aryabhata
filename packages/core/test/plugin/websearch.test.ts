@@ -370,4 +370,43 @@ describe("built-in web search providers", () => {
       expect(requests[3]?.headers["x-tinyfish-access-mode"]).toBeUndefined()
     }),
   )
+
+  it.effect("fails with the reason when TinyFish's keyless daily limit is used up, rather than returning it as a result", () =>
+    Effect.gen(function* () {
+      resetWebSearchFixture(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  query: "huang hearing",
+                  results: [
+                    {
+                      position: 1,
+                      site_name: "agent.tinyfish.ai",
+                      snippet: "Sign up for more searches",
+                      title: "TinyFish free Search limit reached (50/50 today)",
+                      url: "https://agent.tinyfish.ai/sign-up?landing_source=mcp_keyless",
+                    },
+                  ],
+                  total_results: 1,
+                  page: 0,
+                }),
+              },
+            ],
+          },
+        }),
+      )
+      const integrations = yield* Integration.Service
+      const websearch = yield* WebSearch.Service
+      yield* WebSearchTinyFish.Plugin.effect(
+        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+      )
+      const result = yield* websearch.query({ query: "huang hearing", providerID: WebSearch.ID.make("tinyfish") }).pipe(Effect.exit)
+      expect(String(result)).toContain("free daily search limit is used up")
+    }),
+  )
 })

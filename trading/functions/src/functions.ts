@@ -1,3 +1,4 @@
+import { pricedIn } from "./pricedin"
 import type { Interval, Quote } from "@aryabhata/venue-sdk"
 import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
@@ -429,6 +430,7 @@ export function defaultRegistry() {
     .register(search)
     .register(market)
     .register(chart)
+    .register(pricedIn)
     .register(book)
     .register(event)
     .register(view)

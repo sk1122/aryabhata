@@ -19,6 +19,20 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
   const theses = world.views.theses("active").slice(0, 5)
   const tree = world.research.tree(sessionID)
   const related = world.research.related(latest, sessionID)
+  // The engine wakes the desk each time a sub-agent finishes; its report arrives as the latest message.
+  const reported = /^\s*<subagent sessionID="([^"]+)"/.exec(latest)?.[1]
+  const researching = tree.filter((b) => b.state === "exploring" && b.subagentSessionID && b.subagentSessionID !== reported)
+  // The map's probability for this chat's markets, where it or the desk differs from the market.
+  const beliefs = world.research.beliefs()
+  const pct = (p: number) => `${Math.round(p * 100)}%`
+  // Only markets this chat touched recently: older ones pulled the desk back to finished topics.
+  const gaps = world.research
+    .chatMarkets(sessionID)
+    .filter((m) => now.getTime() - m.lastSeen.getTime() < RECENT_MS)
+    .flatMap((m) => beliefs.get(m.eventId) ?? [])
+    .filter((b) => b.market !== undefined && (Math.abs(b.q - b.market) >= 0.05 || (b.desk !== undefined && Math.abs(b.desk - b.market) >= 0.05)))
+    .toSorted((a, b) => Math.abs(b.q - b.market!) - Math.abs(a.q - a.market!))
+    .slice(0, 6)
 
   const sections = [
     `Now: ${stamp(now)}.`,
@@ -31,19 +45,19 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
       ].join(""),
     activity.length && `The trader just did: ${activity.map((a) => `${a.notice} (${stamp(a.at)})`).join("; ")}.`,
     positions.length &&
-      `Book (${stamp(positions[0]!.asOf)}): ${positions
+      `Live positions, real money (${stamp(positions[0]!.asOf)}): ${positions
         .slice(0, 6)
-        .map((p) => `${world.storedTicker(p.instrumentId)?.ticker ?? p.instrumentId} ${p.size.toFixed(0)} @ ${price(p.avgEntry)} now ${price(p.mark)}`)
+        .map((p) => `${plain(world, p.instrumentId)} ${p.size.toFixed(0)} @ ${price(p.avgEntry)} now ${price(p.mark)}`)
         .join("; ")}${positions.length > 6 ? `; ${positions.length - 6} more` : ""}.`,
     paper.length &&
-      `Paper positions: ${paper
-        .map((p) => `${world.storedTicker(p.instrumentId)?.ticker ?? p.instrumentId} ${p.shares.toFixed(0)} @ ${price(p.avgCost)}${p.thesisIds.length ? ` for "${p.thesisIds.map((id) => world.views.thesis(id)?.title ?? id).join(", ")}"` : ""}`)
-        .join("; ")}. If a thesis's "wrong if" has happened, say so and offer to close its positions.`,
+      `Paper positions, not real money: ${paper
+        .map((p) => `${plain(world, p.instrumentId)} ${p.shares.toFixed(0)} @ ${price(p.avgCost)}${p.thesisIds.length ? ` for "${p.thesisIds.map((id) => world.views.thesis(id)?.title ?? id).join(", ")}"` : ""}`)
+        .join("; ")}. Background only: don't review or mention the book unless the trader asks or a thesis below is marked triggered.`,
     theses.length &&
       `Theses: ${theses
         .map((t) => {
           const last = t.markets.flatMap((m) => world.views.forecasts(m).slice(-1))[0]
-          return `"${t.title}"${last ? ` (their forecast ${(last.probability * 100).toFixed(0)}%)` : ""}${t.kill ? `, wrong if: ${t.kill}` : ""}`
+          return `"${t.title}" (id ${t.id})${last ? ` (their forecast ${(last.probability * 100).toFixed(0)}%)` : ""}${t.kill ? `, wrong if: ${t.kill}` : ""}${t.killTriggeredAt ? " (TRIGGERED: say so once and offer to close its positions)" : ""}`
         })
         .join("; ")}.`,
     around &&
@@ -52,6 +66,20 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
         ...around.causes.map((l) => `${l.from.title} ${l.effect} it (${l.status})`),
         ...around.effects.map((l) => `it ${l.effect} ${l.to.title} (${l.status})`),
       ].join("; ")}.`,
+    gaps.length &&
+      `The map (links, evidence and desk forecasts combined) vs the market: ${gaps
+        .map(
+          (b) =>
+            `"${b.title}" market ${pct(b.market!)}, map ${pct(b.q)}${b.own === undefined ? "" : `, our forecast ${pct(b.own)} (recorded ${pct(b.desk!)})`}${b.belief ? `, our belief: resolves ${b.belief === "yes" ? "Yes" : "No"}` : ""}`,
+        )
+        .join("; ")}. Read why with map_read before relying on a gap.`,
+    researching.length > 0 &&
+      (reported
+        ? `An agent just reported; still out: ${researching.map((b) => `"${b.title}"`).join(", ")}. Don't write an answer or a partial synthesis yet: file what it found if it isn't filed, then reply with one line on what came in and what is still out. You are woken again as each reports.`
+        : `Still researching: ${researching.map((b) => `"${b.title}"`).join(", ")}. Don't answer the trader's question or record forecasts yet: say in a line or two what is running and what each will settle, then stop. You are woken as each reports.`),
+    reported !== undefined &&
+      researching.length === 0 &&
+      "That was the last agent out. Now write the synthesis the trader is waiting for: one research note across every agent's report since the trader's last message (read explore_read), not just this last one. Settle disagreements between the agents first, then record forecasts that changed.",
     tree.length &&
       `This chat's exploration: ${count(tree, "explored")} explored, ${count(tree, "open")} open, ${count(tree, "ruled_out")} ruled out${
         tree.some((b) => b.stale) ? `, ${tree.filter((b) => b.stale).length} stale (their market moved)` : ""
@@ -63,6 +91,17 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
   ].filter((line): line is string => typeof line === "string" && line.length > 0)
 
   return `<context>\n${sections.join("\n")}\n</context>`
+}
+
+const RECENT_MS = 2 * 60 * 60 * 1000
+
+/** A holding in plain words: which side of which question, and when it pays. Tickers like X.N were misread. */
+function plain(world: World, instrumentId: string) {
+  const listed = world.storedTicker(instrumentId)
+  if (!listed) return instrumentId
+  const side = listed.outcome ?? "Yes"
+  const pays = side === "Yes" ? "pays if it happens" : side === "No" ? "pays if it does not happen" : `pays if ${side}`
+  return `${side} on "${questionOf(listed)}" (${pays}; ${listed.ticker})`
 }
 
 const count = (tree: { state: string }[], state: string) => tree.filter((b) => b.state === state).length

@@ -73,6 +73,16 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
           )
           const content = result?.content.find((item) => item.text)
           const response = content ? Option.getOrUndefined(decodeSearchResponse(content.text)) : undefined
+          // Keyless use is capped per day, and the cap arrives as a "result" linking to a sign-up page. Shown
+          // as results (or as none), it reads as "nothing found", so both fail with the reason instead.
+          if (content && !response) return yield* Effect.fail(new Error(`TinyFish returned no readable results: ${content.text.slice(0, 200)}`))
+          if (response?.results.some((item) => /search limit reached/i.test(item.title) || item.url.includes("tinyfish.ai/sign-up")))
+            return yield* Effect.fail(
+              new WebSearchProvider.Exhausted(
+                "Web search is unavailable: TinyFish's free daily search limit is used up. This is not a search that found nothing.",
+                6 * 60 * 60 * 1000,
+              ),
+            )
           return (
             response?.results.map((item) => ({
               url: item.url,

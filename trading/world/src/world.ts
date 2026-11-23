@@ -88,6 +88,26 @@ export class World {
     addColumn("thesis", "closed_reason", "text")
     addColumn("thesis", "outcome", "text")
     addColumn("thesis", "kill_triggered_at", "integer")
+    // The Bayesian map (bayes.ts): signed edge weights, driver base rates, likelihood ratios, how sure
+    // a report is accurate, searches that found nothing, a route's probability, and why a forecast moved.
+    addColumn("map_link", "weight", "real")
+    addColumn("map_node", "prior", "real")
+    addColumn("map_node", "prior_why", "text")
+    addColumn("evidence", "lr", "real")
+    addColumn("evidence", "p_true", "real")
+    addColumn("evidence", "kind", "text")
+    addColumn("evidence", "resolutive", "integer")
+    addColumn("branch", "probability", "real")
+    addColumn("desk_forecast", "lean", "text")
+    addColumn("desk_forecast", "because", "text")
+    addColumn("desk_forecast", "own", "real")
+    // A forecast left unblended because of evidence the market had not reacted to, and the price then.
+    addColumn("desk_forecast", "unpriced", "integer")
+    addColumn("desk_forecast", "unpriced_from", "real")
+    // The 4:1 market blend, kept to compare with the 2:1 the trader sees (views.MARKET_WEIGHT).
+    addColumn("desk_forecast", "blend_alt", "real")
+    // A direction the desk is convinced the market resolves ("yes" or "no" on that ticker), when it is.
+    addColumn("desk_forecast", "belief", "text")
     this.db.exec("create index if not exists evidence_session on evidence (session_id)")
     this.db.query("insert or replace into meta (key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION))
     this.venues = new Map(options.venues.map((venue) => [venue.id, venue]))

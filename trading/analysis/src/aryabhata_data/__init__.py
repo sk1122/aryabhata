@@ -40,6 +40,11 @@ __all__ = [
     "forecasts",
     "evidence",
     "theses",
+    "find",
+    "event",
+    "graph",
+    "routes",
+    "beliefs",
 ]
 
 
@@ -177,8 +182,11 @@ def forecasts() -> pd.DataFrame:
 
 
 def evidence() -> pd.DataFrame:
+    """Every evidence item. lr is the likelihood ratio (null on old items: strong 3, medium 2, weak 1.3),
+    p_true how sure the report is accurate, kind 'not_found' for searches that found nothing."""
     frame = _frame(
-        """select id, thesis_id, claim_id, target, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by
+        """select id, thesis_id, claim_id, target, link_id, branch_id, direction, strength, lr, p_true, kind, resolutive,
+                  summary, quote, source_url, source_kind, seen_at, added_by
            from evidence order by seen_at"""
     )
     frame["seen_at"] = _ms(frame["seen_at"])
@@ -188,6 +196,70 @@ def evidence() -> pd.DataFrame:
 def theses() -> pd.DataFrame:
     return _frame("select id, title, statement, horizon, kill, status from thesis order by updated_at desc")
 
+
+
+def find(text: str) -> pd.DataFrame:
+    """Markets the harness has seen whose question contains every word of `text`, with ticker, latest mid and end date."""
+    words = [w.lower() for w in text.split() if w.strip()]
+    frame = _frame(
+        """select i.id, t.base as ticker, i.outcome, coalesce(json_extract(i.terms, '$.question'), i.name) as question,
+                  json_extract(i.terms, '$.endDate') as end_date,
+                  (select q.mid from quote q where q.instrument_id = i.id order by q.fetched_at desc limit 1) as mid
+           from instrument i left join ticker t on t.event_id = i.event_id
+           where i.outcome = 'Yes' or i.outcome not in ('Yes', 'No')"""
+    )
+    found = frame[frame["question"].fillna("").str.lower().apply(lambda q: all(w in q for w in words))]
+    return found.reset_index(drop=True)
+
+
+def event(ticker: str) -> pd.DataFrame:
+    """Every market in the same event as `ticker` (a ladder over dates or values, or options), in venue order, with latest mids."""
+    with _connect() as db:
+        row = db.execute(
+            "select m.group_id from group_member m join instrument i on i.event_id = m.event_id where i.id = ?",
+            (resolve(ticker),),
+        ).fetchone()
+    if not row:
+        raise KeyError(f"{ticker} is not part of a known event; search for it in the harness first")
+    return _frame(
+        """select m.label, t.base as ticker, json_extract(i.terms, '$.question') as question,
+                  (select q.mid from quote q where q.instrument_id = i.id order by q.fetched_at desc limit 1) as mid,
+                  (select q.bid from quote q where q.instrument_id = i.id order by q.fetched_at desc limit 1) as bid,
+                  (select q.ask from quote q where q.instrument_id = i.id order by q.fetched_at desc limit 1) as ask
+           from group_member m
+           join instrument i on i.event_id = m.event_id and (i.outcome = 'Yes' or i.outcome not in ('Yes', 'No'))
+           left join ticker t on t.event_id = m.event_id
+           where m.group_id = ? order by m.rowid""",
+        (row[0],),
+    )
+
+
+_WEIGHTS = {"weak": 0.15, "medium": 0.35, "strong": 0.6}
+
+
+def graph() -> dict[str, pd.DataFrame]:
+    """The causal map: nodes (markets by event id, drivers with their base rate) and live links with their signed weight."""
+    nodes = _frame("select id, kind, title, prior, prior_why from map_node")
+    links = _frame("select id, from_node, to_node, effect, strength, weight, why, status, created_by from map_link where status != 'retired'")
+    sign = links["effect"].map({"raises": 1, "lowers": -1})
+    links["weight"] = links["weight"].fillna(sign * links["strength"].map(_WEIGHTS))
+    return {"nodes": nodes, "links": links}
+
+
+def routes(session_id: str | None = None) -> pd.DataFrame:
+    """Exploration routes: what is being explored, by whom, how likely it is (chance) and what it would do to a market."""
+    sql = """select id, session_id, parent_id, title, state, reason, agent, stance, probability as chance,
+                    if_target, if_probability, target, updated_at from branch"""
+    frame = _frame(sql + (" where session_id = ?" if session_id else "") + " order by id", (session_id,) if session_id else ())
+    frame["updated_at"] = _ms(frame["updated_at"])
+    return frame
+
+
+def beliefs() -> pd.DataFrame:
+    """The map's probability for every node (q), next to the market price and the desk's forecast, as the harness last computed it."""
+    frame = _frame("select node, kind, title, market, prior, q, desk, contributions, computed_at from belief order by abs(q - coalesce(market, prior)) desc")
+    frame["computed_at"] = _ms(frame["computed_at"])
+    return frame
 
 def _get(url: str, params: dict) -> dict:
     """GET with two retries on dropped connections, 429 and 5xx."""

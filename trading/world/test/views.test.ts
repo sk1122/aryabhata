@@ -138,3 +138,15 @@ describe("theses", () => {
     expect(views.setStatus(thesis.id, "closed").status).toBe("closed")
   })
 })
+
+describe("revising a thesis", () => {
+  test("updates it in place, and a new wrong-if clears the old trigger", () => {
+    const world = new World({ path: ":memory:", venues: [new DummyVenue()] })
+    const thesis = world.views.createThesis({ title: "2027 inflection", statement: "the Fed hikes into a slowdown", kill: "core PCE ≤3.2%" })
+    world.views.markKill(thesis.id, new Date())
+    const updated = world.views.updateThesis(thesis.id, { kill: "core PCE m/m ≤0.2%" })
+    expect(updated).toMatchObject({ id: thesis.id, title: "2027 inflection", statement: "the Fed hikes into a slowdown", kill: "core PCE m/m ≤0.2%" })
+    expect(world.views.thesis(thesis.id)!.killTriggeredAt).toBeUndefined()
+    expect(world.views.theses()).toHaveLength(1)
+  })
+})

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
-import { slugify } from "./views"
+import { ageDecay, type BeliefItem, beliefs, combine, type Contribution, logit, softLogLR, ttrDecay } from "./bayes"
+import { current, slugify } from "./views"
 import type { World } from "./world"
 
 /**
@@ -58,6 +59,8 @@ export interface Branch {
   /** The desk's forecast for a market if this possibility comes true. */
   ifTarget?: string
   ifProbability?: number
+  /** How likely the possibility is to happen, as the agent that opened or explored it put it. */
+  chance?: number
   updatedAt: Date
 }
 
@@ -105,6 +108,35 @@ export interface Activity {
 }
 
 const STALE_MOVE = 0.05
+const DAY = 86_400_000
+
+/** Likelihood ratios for evidence recorded before ratios were asked for. "context" moves nothing. */
+const STRENGTH_LR: Record<string, number | undefined> = { strong: 3, medium: 2, weak: 1.3 }
+/** How sure we are a report is accurate, when the agent did not say. */
+const DEFAULT_P_TRUE = 0.8
+/** Edge weights when an agent gave only a strength. */
+const WEIGHTS = { weak: 0.15, medium: 0.35, strong: 0.6 }
+const defaultWeight = (effect: Effect, strength: MapLink["strength"]) => (effect === "lowers" ? -1 : 1) * WEIGHTS[strength]
+
+/** What the map makes of one node. Probabilities, not log-odds. */
+export interface NodeBelief {
+  id: string
+  kind: "market" | "driver"
+  title: string
+  /** The market's Yes price now; undefined for a driver. */
+  market?: number
+  /** The market's price, or the driver's base rate. */
+  prior: number
+  q: number
+  /** The desk's latest recorded forecast for Yes: its belief blended with the market where the book allows. */
+  desk?: number
+  /** The desk's own forecast for Yes, before blending. */
+  own?: number
+  /** The way the desk is convinced the market resolves, when it is. */
+  belief?: "yes" | "no"
+  /** In log-odds, strongest first; `via` names the nodes a propagated item passed through. */
+  contributions: Contribution[]
+}
 
 export class Research {
   constructor(
@@ -156,7 +188,10 @@ export class Research {
    * Records that `from` moves `to`. Linking the same pair again updates the link and brings a
    * retired one back as a proposal, so the map holds one link per pair.
    */
-  link(input: { from: string; to: string; effect: Effect; strength: MapLink["strength"]; why: string; by: string }) {
+  link(input: { from: string; to: string; effect: Effect; strength: MapLink["strength"]; weight?: number; why: string; by: string }) {
+    if (input.weight !== undefined && !(Math.abs(input.weight) <= 1 && input.weight !== 0)) throw new Error("weight is between -1 and 1, not 0")
+    if (input.weight !== undefined && Math.sign(input.weight) !== (input.effect === "lowers" ? -1 : 1))
+      throw new Error(`a link that ${input.effect} needs a ${input.effect === "lowers" ? "negative" : "positive"} weight`)
     const from = this.node(input.from)
     const to = this.node(input.to)
     if (from.id === to.id) throw new Error("a link needs two different things")
@@ -165,18 +200,18 @@ export class Research {
     if (existing) {
       this.db
         .query(
-          `update map_link set effect = ?, strength = ?, why = ?, reason = null, updated_at = ?,
+          `update map_link set effect = ?, strength = ?, weight = ?, why = ?, reason = null, updated_at = ?,
              status = case when status = 'retired' then 'proposed' else status end where id = ?`,
         )
-        .run(input.effect, input.strength, input.why, at, existing.id)
+        .run(input.effect, input.strength, input.weight ?? null, input.why, at, existing.id)
       return { link: this.linkById(existing.id)!, created: false }
     }
     const result = this.db
       .query(
-        `insert into map_link (from_node, to_node, effect, strength, why, status, created_by, created_at, updated_at)
-         values (?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`,
+        `insert into map_link (from_node, to_node, effect, strength, weight, why, status, created_by, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`,
       )
-      .run(from.id, to.id, input.effect, input.strength, input.why, input.by, at, at)
+      .run(from.id, to.id, input.effect, input.strength, input.weight ?? null, input.why, input.by, at, at)
     return { link: this.linkById(Number(result.lastInsertRowid))!, created: true }
   }
 
@@ -216,10 +251,199 @@ export class Research {
     return rows.map((row) => this.toLink(row))
   }
 
+  // ----- beliefs -----
+
+  /**
+   * The map as a Bayesian network (bayes.ts): for every node on the map, and every market with
+   * evidence or a desk forecast, the probability that follows from its prior (the market's price or
+   * a driver's base rate), the evidence on it, the desk's judgement, and what flows in along links.
+   */
+  beliefs(): Map<string, NodeBelief> {
+    const now = this.now().getTime()
+    const instruments = new Map(
+      this.db
+        .query<{ id: string; event_id: string | null; outcome: string | null; terms: string }, []>(
+          "select id, event_id, outcome, terms from instrument where event_id is not null and outcome in ('Yes', 'No')",
+        )
+        .all()
+        .map((row) => [row.id, row]),
+    )
+    const yesOf = new Map([...instruments.values()].filter((i) => i.outcome === "Yes").map((i) => [i.event_id!, i]))
+    // An item on a market's No side counts against Yes.
+    const place = (target: string): { node: string; sign: 1 | -1 } | undefined => {
+      if (target.startsWith("driver:")) return { node: target, sign: 1 }
+      const instrument = instruments.get(target)
+      return instrument ? { node: instrument.event_id!, sign: instrument.outcome === "No" ? -1 : 1 } : undefined
+    }
+
+    const evidence = this.db
+      .query<BeliefEvidenceRow, []>(
+        "select id, target, direction, strength, summary, source_url, seen_at, lr, p_true, kind, resolutive from evidence where target is not null",
+      )
+      .all()
+      .flatMap((row) => {
+        const at = place(row.target)
+        const lr = row.lr ?? STRENGTH_LR[row.strength]
+        const direction = row.direction === "for" ? 1 : row.direction === "against" ? -1 : 0
+        // A search that found nothing moves nothing unless it was marked diagnostic with a likelihood ratio.
+        if (!at || !direction || !lr || (row.kind === "not_found" && row.lr === null)) return []
+        return [{ row, at, logLr: at.sign * direction * Math.log(lr) }]
+      })
+    const forecasts = this.world.views.deskForecasts().flatMap((forecast) => {
+      const at = place(forecast.target)
+      if (!at) return []
+      const probability = current(forecast, this.price(forecast.target), this.now())
+      const own = forecast.own ?? forecast.probability
+      // A belief on the No ticker is the opposite belief about Yes.
+      const belief = forecast.belief && (at.sign === 1 ? forecast.belief : forecast.belief === "yes" ? "no" : "yes")
+      return [{ node: at.node, probability: at.sign === 1 ? probability : 1 - probability, own: at.sign === 1 ? own : 1 - own, belief }]
+    })
+    const desk = new Map(forecasts.map((f) => [f.node, f.probability]))
+    const ownOf = new Map(forecasts.map((f) => [f.node, f.own]))
+    const directionOf = new Map(forecasts.map((f) => [f.node, f.belief]))
+
+    const mapNodes = this.db.query<NodeRow & { prior: number | null }, []>("select * from map_node").all()
+    const ids = new Set([...mapNodes.map((n) => n.id), ...evidence.map((e) => e.at.node), ...desk.keys()])
+    const driverPrior = new Map(mapNodes.map((n) => [n.id, n.prior ?? undefined]))
+    const titles = new Map(mapNodes.map((n) => [n.id, n.title]))
+    const nodes = [...ids].flatMap((id): { id: string; kind: "market" | "driver"; market?: number; prior: number; question?: string }[] => {
+      if (id.startsWith("driver:")) return [{ id, kind: "driver", prior: driverPrior.get(id) ?? 0.5 }]
+      const yes = yesOf.get(id)
+      if (!yes) return []
+      const market = this.price(yes.id)
+      return [{ id, kind: "market", market, prior: market ?? 0.5, question: (JSON.parse(yes.terms) as { question?: string }).question }]
+    })
+    const daysLeft = (id: string) => {
+      const end = (JSON.parse(yesOf.get(id)?.terms ?? "{}") as { endDate?: string }).endDate
+      return end ? (Date.parse(end) - now) / DAY : undefined
+    }
+
+    const items = evidence.map(({ row, at, logLr }): BeliefItem => ({
+      key: row.source_url ?? `evidence:${row.id}`,
+      node: at.node,
+      value: softLogLR(row.p_true ?? DEFAULT_P_TRUE, logLr) * ageDecay((now - row.seen_at) / DAY) * ttrDecay(row.resolutive === 1, daysLeft(at.node)),
+      label: row.summary,
+    }))
+    // The desk's judgement beyond the evidence on a node is information too, and flows downstream.
+    const local = Map.groupBy(items, (item) => item.node)
+    const judgements = nodes.flatMap((node): BeliefItem[] => {
+      const probability = desk.get(node.id)
+      if (probability === undefined) return []
+      const evidenceSum = combine((local.get(node.id) ?? []).map((item) => item.value))
+      return [
+        {
+          key: `desk:${node.id}`,
+          node: node.id,
+          value: logit(probability) - logit(node.prior) - evidenceSum,
+          label: `Desk forecast ${(probability * 100).toFixed(0)}%`,
+          judgement: true,
+        },
+      ]
+    })
+    const edges = this.db
+      .query<LinkRow & { weight: number | null }, []>("select * from map_link where status != 'retired'")
+      .all()
+      .map((row) => ({ from: row.from_node, to: row.to_node, weight: row.weight ?? defaultWeight(row.effect as Effect, row.strength as MapLink["strength"]) }))
+
+    const computed = beliefs(
+      nodes.map((node) => ({ id: node.id, prior: logit(node.prior) })),
+      edges,
+      [...items, ...judgements],
+    )
+    return new Map(
+      nodes.map((node) => {
+        const belief = computed.get(node.id)!
+        const title = titles.get(node.id) ?? node.question ?? node.id
+        return [
+          node.id,
+          {
+            id: node.id,
+            kind: node.kind,
+            title,
+            market: node.market,
+            prior: node.prior,
+            q: belief.q,
+            desk: desk.get(node.id),
+            own: ownOf.get(node.id),
+            belief: directionOf.get(node.id),
+            contributions: belief.contributions.map((c) => ({ ...c, via: c.via.map((id) => titles.get(id) ?? id) })),
+          },
+        ]
+      }),
+    )
+  }
+
+  /**
+   * How much new information bears on a market since a time: evidence filed on either side of it, on
+   * anything linked directly into it, or on those links. Searches that found nothing do not count.
+   */
+  evidenceSince(instrumentId: string, since: number) {
+    const event = this.db.query<{ event_id: string | null }, [string]>("select event_id from instrument where id = ?").get(instrumentId)?.event_id
+    if (!event) return 0
+    return (
+      this.db
+        .query<{ n: number }, { event: string; since: number }>(
+          `select count(*) as n from evidence e
+           where e.created_at > $since and coalesce(e.kind, 'evidence') != 'not_found' and (
+             e.target in (select id from instrument where event_id = $event)
+             or e.target in (select from_node from map_link where to_node = $event and status != 'retired')
+             or e.target in (select i.id from instrument i join map_link l on l.from_node = i.event_id where l.to_node = $event and l.status != 'retired')
+             or e.link_id in (select id from map_link where to_node = $event and status != 'retired'))`,
+        )
+        .get({ event, since })?.n ?? 0
+    )
+  }
+
+  /** Stores the map's current beliefs, so analysis scripts read the same numbers the agents see. */
+  saveBeliefs() {
+    const at = this.now().getTime()
+    const insert = this.db.query(
+      "insert into belief (node, kind, title, market, prior, q, desk, contributions, computed_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    const all = [...this.beliefs().values()]
+    this.db.transaction(() => {
+      this.db.exec("delete from belief")
+      all.forEach((b) => insert.run(b.id, b.kind, b.title, b.market ?? null, b.prior, b.q, b.desk ?? null, JSON.stringify(b.contributions.slice(0, 10)), at))
+    })()
+  }
+
+  savePricedIn(input: { instrumentId: string; newsAt: Date; priceAtNews: number; share?: number; verdict: string }) {
+    this.db
+      .query("insert into priced_in (instrument_id, news_at, price_at_news, share, verdict, checked_at) values (?, ?, ?, ?, ?, ?)")
+      .run(input.instrumentId, input.newsAt.getTime(), input.priceAtNews, input.share ?? null, input.verdict, this.now().getTime())
+  }
+
+  /** The latest priced-in check on either side of a market, with prices for its Yes side. */
+  latestPricedIn(instrumentId: string) {
+    const row = this.db
+      .query<{ instrument_id: string; news_at: number; price_at_news: number; verdict: string; checked_at: number; outcome: string | null }, [string]>(
+        `select p.*, i.outcome from priced_in p join instrument i on i.id = p.instrument_id
+         where i.event_id = (select event_id from instrument where id = ?) order by p.checked_at desc limit 1`,
+      )
+      .get(instrumentId)
+    if (!row) return undefined
+    return {
+      newsAt: new Date(row.news_at),
+      yesAtNews: row.outcome === "No" ? 1 - row.price_at_news : row.price_at_news,
+      verdict: row.verdict,
+      checkedAt: new Date(row.checked_at),
+    }
+  }
+
+  /** A driver's base rate: how likely it is before the news, with why. */
+  setPrior(text: string, probability: number, why: string) {
+    if (!(probability > 0 && probability < 1)) throw new Error("give a base rate between 0 and 1")
+    const node = this.node(text)
+    if (node.kind !== "driver") throw new Error("a market's prior is its price; set a base rate only for a driver")
+    this.db.query("update map_node set prior = ?, prior_why = ? where id = ?").run(probability, why, node.id)
+    return node
+  }
+
   // ----- explorations -----
 
   /** Opens a possibility in a chat's exploration, under a parent or as a new root. */
-  openBranch(sessionID: string, input: { title: string; parent?: number; ticker?: string; stance?: Stance }) {
+  openBranch(sessionID: string, input: { title: string; parent?: number; ticker?: string; stance?: Stance; chance?: number }) {
+    if (input.chance !== undefined && !(input.chance > 0 && input.chance < 1)) throw new Error("chance is between 0 and 1")
     if (input.parent !== undefined && !this.branchById(input.parent, sessionID)) throw new Error(`no branch ${input.parent} in this chat`)
     const same = this.tree(sessionID).find((b) => b.parentId === input.parent && b.title.toLowerCase() === input.title.trim().toLowerCase())
     if (same) return same
@@ -228,8 +452,8 @@ export class Research {
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into branch (session_id, parent_id, title, target, state, price_at, stance, created_at, updated_at)
-         values (?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+        `insert into branch (session_id, parent_id, title, target, state, price_at, stance, probability, created_at, updated_at)
+         values (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
       )
       .run(
         sessionID,
@@ -238,6 +462,7 @@ export class Research {
         target ?? null,
         target ? this.price(target) ?? null : null,
         input.stance ?? null,
+        input.chance ?? null,
         at,
         at,
       )
@@ -284,12 +509,15 @@ export class Research {
   }
 
   /** Records the desk's forecast for a market if this possibility comes true. */
-  setIf(branchId: number, ticker: string, probability: number) {
+  setIf(branchId: number, ticker: string, probability: number, chance?: number) {
     if (!this.rowById(branchId)) throw new Error(`no branch ${branchId}`)
     if (!(probability > 0 && probability < 1)) throw new Error("probability must be between 0 and 1")
+    if (chance !== undefined && !(chance > 0 && chance < 1)) throw new Error("chance is between 0 and 1")
     const target = this.world.resolve(ticker)
     if (!target) throw new Error(`unknown ticker ${ticker}`)
-    this.db.query("update branch set if_target = ?, if_probability = ?, updated_at = ? where id = ?").run(target, probability, this.now().getTime(), branchId)
+    this.db
+      .query("update branch set if_target = ?, if_probability = ?, probability = coalesce(?, probability), updated_at = ? where id = ?")
+      .run(target, probability, chance ?? null, this.now().getTime(), branchId)
     return this.toBranch(this.rowById(branchId)!)
   }
 
@@ -478,6 +706,7 @@ export class Research {
       stance: (row.stance ?? undefined) as Stance | undefined,
       ifTarget: row.if_target ?? undefined,
       ifProbability: row.if_probability ?? undefined,
+      chance: row.probability ?? undefined,
       updatedAt: new Date(row.updated_at),
     }
   }
@@ -538,6 +767,7 @@ interface BranchRow {
   subagent_session_id: string | null
   if_target: string | null
   if_probability: number | null
+  probability: number | null
   updated_at: number
 }
 
@@ -551,3 +781,17 @@ interface ChatMarketRow {
 }
 
 const toNode = (row: NodeRow): MapNode => ({ id: row.id, kind: row.kind as MapNode["kind"], title: row.title })
+
+interface BeliefEvidenceRow {
+  id: number
+  target: string
+  direction: string
+  strength: string
+  summary: string
+  source_url: string | null
+  seen_at: number
+  lr: number | null
+  p_true: number | null
+  kind: string | null
+  resolutive: number | null
+}

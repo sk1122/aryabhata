@@ -33,20 +33,31 @@ export const ANALYSIS_DIR = path.resolve(import.meta.dir, "..", "..", "analysis"
  * Same rule as the Python package's world_path.
  */
 export const SCRIPTS_DIR = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "aryabhata", "scripts")
-const analyst = analystTemplate.replaceAll("{{ANALYSIS_DIR}}", ANALYSIS_DIR).replaceAll("{{SCRIPTS_DIR}}", SCRIPTS_DIR)
+/** Where the analyst saves charts, beside the scripts that draw them. */
+export const CHARTS_DIR = path.join(path.dirname(SCRIPTS_DIR), "charts")
+const analyst = analystTemplate
+  .replaceAll("{{ANALYSIS_DIR}}", ANALYSIS_DIR)
+  .replaceAll("{{SCRIPTS_DIR}}", SCRIPTS_DIR)
+  .replaceAll("{{CHARTS_DIR}}", CHARTS_DIR)
 
 /** Large tool results are saved under the data folder; agents may read them back. */
 export const TOOL_OUTPUT = "*/aryabhata/tool-output/*"
 const toolOutput = [allow("external_directory", TOOL_OUTPUT), allow("read", TOOL_OUTPUT)]
 
 /** Market tools registered by the trading plugin; read-only, served from the world store. */
-export const MARKET_TOOLS = ["market_search", "market_details", "market_event", "market_chart", "market_book", "portfolio"] as const
+export const MARKET_TOOLS = ["market_search", "market_details", "market_event", "market_chart", "market_book", "priced_in", "portfolio"] as const
 
 /** Reading the trader's views, the causal map and this chat's exploration. Open to every agent. */
 export const VIEW_READ_TOOLS = ["my_view", "thesis_get", "evidence_list", "track_record", "map_read", "explore_read"] as const
 
 /** The desk's bookkeeping: notes, evidence, map links and explorations. Never the trader's forecasts. */
-export const BOOKKEEPING_TOOLS = ["evidence_add", "market_note", "map_link", "map_retire", "explore_open", "explore_settle", "explore_if"] as const
+export const BOOKKEEPING_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "map_retire", "explore_open", "explore_settle", "explore_if"] as const
+
+/**
+ * What every sub-agent files as it works, so the map and the routes grow from what it finds:
+ * evidence, searches that found nothing, new links and drivers, and new questions as routes.
+ */
+const GRAPH_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "explore_open", "explore_settle", "explore_if"] as const
 
 /** The desk's own outputs, labelled as AI: its forecast, and theses it sees forming. Only the desk records them. */
 export const DESK_TOOLS = ["desk_forecast", "thesis_draft"] as const
@@ -78,7 +89,6 @@ export const AGENTS: readonly AgentDef[] = [
       allow("webfetch"),
       allow("websearch"),
       allow("todowrite"),
-      allow("skill"),
       allow("subagent", "researcher"),
       allow("subagent", "analyst"),
       allow("subagent", "skeptic"),
@@ -114,9 +124,9 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_search"),
       allow("market_details"),
       allow("market_event"),
+      allow("priced_in"),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
-      allow("evidence_add"),
-      allow("market_note"),
+      ...GRAPH_TOOLS.map((tool) => allow(tool)),
       ...toolOutput,
     ],
   },
@@ -136,11 +146,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_details"),
       allow("market_event"),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
-      allow("evidence_add"),
-      allow("market_note"),
-      allow("explore_open"),
-      allow("explore_settle"),
-      allow("explore_if"),
+      ...GRAPH_TOOLS.map((tool) => allow(tool)),
       ...toolOutput,
     ],
   },
@@ -160,12 +166,15 @@ export const AGENTS: readonly AgentDef[] = [
       allow("patch"),
       allow("glob"),
       allow("grep"),
-      allow("thesis_get"),
-      allow("evidence_add"),
-      allow("market_note"),
+      allow("market_search"),
+      allow("market_details"),
+      allow("market_event"),
+      ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
+      ...GRAPH_TOOLS.map((tool) => allow(tool)),
       // The analysis environment and the scripts folder usually sit outside the chat's project folder.
       allow("external_directory", `${ANALYSIS_DIR}/*`),
       allow("external_directory", `${SCRIPTS_DIR}/*`),
+      allow("external_directory", `${CHARTS_DIR}/*`),
       ...toolOutput,
     ],
   },

@@ -1,4 +1,4 @@
-import type { Listed, World } from "@aryabhata/world"
+import type { Listed, NodeBelief, World } from "@aryabhata/world"
 import { killText } from "./cards"
 
 /**
@@ -38,6 +38,7 @@ export async function readTab(world: World, input: TabInput) {
 async function markets(world: World, input: TabInput) {
   const held = new Map(world.paper.held().map((p) => [p.instrumentId, p.shares]))
   const resting = new Set(world.paper.resting().map((o) => o.instrumentId))
+  const beliefs = world.research.beliefs()
   const rows = await Promise.all(
     (await scopeEvents(world, input.scope)).map(async (eventId) => {
       const yes = await yesOf(world, eventId)
@@ -56,6 +57,7 @@ async function markets(world: World, input: TabInput) {
           holds: ids.some((id) => held.has(id)),
           orderOpen: ids.some((id) => resting.has(id)),
           event: group ? world.group(group)?.title : undefined,
+          ...mapOf(beliefs.get(eventId)),
         },
       ]
     }),
@@ -66,6 +68,14 @@ async function markets(world: World, input: TabInput) {
   const shown = input.filter === "holds" ? searched.filter((r) => r.holds) : input.filter === "moved" ? searched.filter(isMoved) : searched
   return { tab: "markets" as const, counts, rows: shown }
 }
+
+/** The map's probability, when anything on the map bears on the market, and the desk's forecast. */
+const mapOf = (belief?: NodeBelief) => ({
+  map: belief?.contributions.length ? belief.q : undefined,
+  desk: belief?.desk,
+  own: belief?.own,
+  belief: belief?.belief,
+})
 
 const isMoved = (r: { move?: number }) => r.move !== undefined && Math.abs(r.move) >= MOVED
 
@@ -80,6 +90,7 @@ async function marketDetail(world: World, eventId: string) {
   const groupId = yes ? world.groupOf(yes.id) : undefined
   const group = groupId ? world.group(groupId) : undefined
   const cases = world.research.cases(eventId)
+  const belief = world.research.beliefs().get(eventId)
   return {
     tab: "markets" as const,
     detail: {
@@ -89,10 +100,23 @@ async function marketDetail(world: World, eventId: string) {
       ends: typeof yes?.terms.endDate === "string" ? yes.terms.endDate : event.resolveBy?.toISOString(),
       outcomes,
       move: yes ? weeklyMove(world, yes.id, priceOf(world, yes.id)) : undefined,
-      forecast: forecast && { probability: forecast.probability, by: forecast.by, at: forecast.at.toISOString() },
+      forecast: forecast && {
+        probability: forecast.probability,
+        own: "own" in forecast ? forecast.own : undefined,
+        belief: "belief" in forecast ? forecast.belief : undefined,
+        by: forecast.by,
+        at: forecast.at.toISOString(),
+      },
       positions: positions.map((p) => ({ instrumentId: p.instrumentId, ticker: p.ticker, shares: p.shares, avgCost: p.avgCost, pnl: p.pnl })),
       orders: orders.map((o) => ({ id: o.id, side: o.side, shares: o.shares, limitPrice: o.limitPrice, ticker: world.storedTicker(o.instrumentId)?.ticker })),
       cases: cases && { cases: cases.cases, clause: cases.clause },
+      belief: belief?.contributions.length
+        ? {
+            q: belief.q,
+            desk: belief.desk,
+            contributions: belief.contributions.slice(0, 3).map((c) => ({ label: c.label, value: c.value, via: c.via })),
+          }
+        : undefined,
       others: group
         ? {
             title: group.title,

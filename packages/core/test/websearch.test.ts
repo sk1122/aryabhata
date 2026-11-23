@@ -10,6 +10,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { testEffect } from "./lib/effect"
 import { TestWebSearch } from "./lib/websearch"
+import { WebSearchProvider } from "@opencode/core/plugin/websearch/provider"
 
 const it = testEffect(TestWebSearch.layer)
 const firstSession = Session.ID.make("ses_search_first")
@@ -214,6 +215,25 @@ describe("WebSearch", () => {
       expect((yield* websearch.query({ query: "still sticky" })).providerID).toBe(replacement.providerID)
       replacement.failure.cause = TestWebSearch.httpError()
       expect((yield* websearch.query({ query: "recovered" })).providerID).toBe(limited.providerID)
+    }),
+  )
+
+  it.effect("fails over when a provider's quota is used up without a 429, and rests it for the given time", () =>
+    Effect.gen(function* () {
+      const exa = yield* register("exa")
+      const tinyfish = yield* register("tinyfish")
+      const websearch = yield* WebSearch.Service
+      yield* websearch.transform((editor) => editor.default.set("random"))
+      const first = yield* websearch.query({ query: "first" })
+      const exhausted = first.providerID === exa.providerID ? exa : tinyfish
+      const replacement = first.providerID === exa.providerID ? tinyfish : exa
+      exhausted.failure.cause = new WebSearchProvider.Exhausted("daily limit used up", 6 * 60 * 60 * 1000)
+      expect((yield* websearch.query({ query: "retry" })).providerID).toBe(replacement.providerID)
+      exhausted.failure.cause = undefined
+      replacement.failure.cause = TestWebSearch.httpError()
+      // Still resting: with the replacement rate limited too, nothing is left to try.
+      yield* TestClock.adjust("5 hours")
+      expect(Exit.isFailure(yield* websearch.query({ query: "rested" }).pipe(Effect.exit))).toBe(true)
     }),
   )
 

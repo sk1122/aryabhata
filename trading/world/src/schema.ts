@@ -425,4 +425,29 @@ create table if not exists paper_limit (
   updated_at integer not null
 );
 create index if not exists paper_limit_open on paper_limit (status, instrument_id);
+
+-- The map's computed beliefs (research.beliefs), rewritten after each change, for analysis scripts.
+create table if not exists belief (
+  node text primary key,
+  kind text not null,
+  title text not null,
+  market real,
+  prior real not null,
+  q real not null,
+  desk real,
+  contributions text not null,
+  computed_at integer not null
+);
+
+-- Priced-in checks: did a market move before a piece of news or after it (functions/pricedin.ts).
+create table if not exists priced_in (
+  id integer primary key autoincrement,
+  instrument_id text not null,
+  news_at integer not null,
+  price_at_news real not null,
+  share real,
+  verdict text not null,
+  checked_at integer not null
+);
+create index if not exists priced_in_instrument on priced_in (instrument_id, checked_at);
 `

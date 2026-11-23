@@ -5,6 +5,19 @@ import type { Credential } from "@opencode/schema/credential"
 import type { WebSearch } from "@opencode/schema/websearch"
 import { Effect } from "effect"
 
+/**
+ * A provider's quota is used up (a keyless daily cap, say) though it answered without an HTTP 429. The
+ * search service treats it like a 429: it rests the provider and tries another.
+ */
+export class Exhausted extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+  ) {
+    super(message)
+  }
+}
+
 /** Registers a web search provider backed by an API key integration with the same ID and name. */
 export const register = Effect.fn("WebSearchProvider.register")(function* (
   ctx: Context,

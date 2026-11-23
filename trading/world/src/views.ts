@@ -74,7 +74,17 @@ export interface Thesis {
 export interface DeskForecast {
   id: number
   target: string
+  /** What the desk forecasts: its own view blended with the market (see MARKET_WEIGHT). */
   probability: number
+  /** The desk's own view, formed before looking at the market; undefined on forecasts made before blending. */
+  own?: number
+  /** Evidence the market had not reacted to, for which the own view was recorded unblended; and the Yes price then. */
+  unpriced?: number
+  unpricedFrom?: number
+  /** The same view blended four parts market to one, kept to compare with the two-to-one shown. */
+  blendAlt?: number
+  /** The way the desk is convinced this ticker resolves, when it is convinced; a forecast need not carry one. */
+  belief?: "yes" | "no"
   rationale: string
   marketPrice?: number
   marketAsOf?: Date
@@ -110,6 +120,11 @@ export interface Evidence {
   quote?: string
   sourceUrl?: string
   sourceKind: "web" | "post" | "script" | "note"
+  /** Likelihood ratio, how sure the report is accurate, whether it found nothing, whether it is the resolving event. */
+  lr?: number
+  pTrue?: number
+  kind: "evidence" | "not_found"
+  resolutive: boolean
   linkId?: number
   /** The chat it was filed in, and the possibility being explored when it was. */
   sessionID?: string
@@ -247,18 +262,52 @@ export class Views {
     return rows.map(toForecast)
   }
 
-  /** Records the desk's forecast with the market price at this moment. */
-  async addDeskForecast(input: { target: string; probability: number; rationale: string; sessionID?: string }): Promise<DeskForecast> {
+  /**
+   * Records the desk's forecast with the market price at this moment. `probability` is the desk's own
+   * view, formed before looking at the market; what is recorded is that view blended with the market at a
+   * fixed weight, because the blend beat both the model and the market alone (Halawi et al. 2024; Schoenegger
+   * et al. 2024; Bridgewater AIA Forecaster 2025). The own view and the 4:1 blend are kept beside it.
+   */
+  async addDeskForecast(input: {
+    target: string
+    probability: number
+    rationale: string
+    lean?: "yes" | "no"
+    because?: string
+    sessionID?: string
+    /** Evidence the market has not reacted to: the own view is recorded unblended until it does (see current). */
+    unpriced?: { evidenceId: number; from: number }
+    belief?: "yes" | "no"
+  }): Promise<DeskForecast> {
     if (!(input.probability > 0 && input.probability < 1)) throw new Error("probability must be between 0 and 1")
     if (!input.rationale.trim()) throw new Error("say why, in one or two sentences")
     const quote = input.target.startsWith("user:") ? undefined : await this.world.quote(input.target)
     const mid = quote?.mid ?? (quote?.bid !== undefined && quote?.ask !== undefined ? (quote.bid + quote.ask) / 2 : quote?.last)
+    // The blend only beat the model against a real price. A wide or one-sided book's mid is the midpoint
+    // of two quotes, not a belief, so the desk's own view stands there.
+    const blendable = !input.unpriced && quote?.bid !== undefined && quote?.ask !== undefined && quote.ask - quote.bid <= BLENDABLE_SPREAD && mid !== undefined
+    const blended = blendable ? blend(input.probability, mid!) : input.probability
     const result = this.db
       .query(
-        `insert into desk_forecast (target, probability, rationale, market_price, market_as_of, session_id, created_at)
-         values (?, ?, ?, ?, ?, ?, ?)`,
+        `insert into desk_forecast (target, probability, own, rationale, market_price, market_as_of, session_id, created_at, lean, because, unpriced, unpriced_from, blend_alt, belief)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(input.target, input.probability, input.rationale.trim(), mid ?? null, quote?.asOf.getTime() ?? null, input.sessionID ?? null, this.now().getTime())
+      .run(
+        input.target,
+        blended,
+        input.probability,
+        input.rationale.trim(),
+        mid ?? null,
+        quote?.asOf.getTime() ?? null,
+        input.sessionID ?? null,
+        this.now().getTime(),
+        input.lean ?? null,
+        input.because ?? null,
+        input.unpriced?.evidenceId ?? null,
+        input.unpriced?.from ?? null,
+        blendable ? blend(input.probability, mid!, ALT_MARKET_WEIGHT) : null,
+        input.belief ?? null,
+      )
     return this.deskForecasts().find((f) => f.id === Number(result.lastInsertRowid))!
   }
 
@@ -279,7 +328,13 @@ export class Views {
     const desk = this.deskForecasts(target).filter((f) => before(f.createdAt)).at(-1)
     if (trader && (!desk || trader.createdAt.getTime() >= desk.createdAt.getTime()))
       return { probability: trader.probability, by: "trader" as const, at: trader.createdAt, marketPrice: trader.marketPrice }
-    if (desk) return { probability: desk.probability, by: "desk" as const, at: desk.createdAt, marketPrice: desk.marketPrice }
+    if (desk) {
+      // Shown now, an unpriced forecast falls back to the blend once it lapses; scored, it is what was recorded.
+      const quote = at ? undefined : this.world.storedQuote(target)
+      const market = quote?.mid ?? quote?.last
+      const probability = at ? desk.probability : current(desk, market, this.now())
+      return { probability, own: desk.own, belief: desk.belief, by: "desk" as const, at: desk.createdAt, marketPrice: desk.marketPrice }
+    }
     return undefined
   }
 
@@ -322,6 +377,35 @@ export class Views {
     this.touch(thesis.id)
     this.write(thesis.id)
     return this.require(thesis.id).claims.find((c) => c.id === id)!
+  }
+
+  /**
+   * Revises a thesis in place: its statement, "wrong if", horizon, document or markets. A changed "wrong if"
+   * clears a recorded trigger, since it was the old condition that fired.
+   */
+  updateThesis(
+    thesisId: string,
+    input: { title?: string; statement?: string; horizon?: string; kill?: string; notes?: string; markets?: string[] },
+  ): Thesis {
+    const thesis = this.require(thesisId)
+    const killChanged = input.kill !== undefined && input.kill !== thesis.kill
+    this.db
+      .query(
+        `update thesis set title = ?, statement = ?, horizon = ?, kill = ?, notes = ?,
+           kill_triggered_at = case when ? then null else kill_triggered_at end where id = ?`,
+      )
+      .run(
+        input.title ?? thesis.title,
+        input.statement ?? thesis.statement,
+        input.horizon ?? thesis.horizon ?? null,
+        input.kill ?? thesis.kill ?? null,
+        input.notes ?? thesis.notes,
+        killChanged ? 1 : 0,
+        thesis.id,
+      )
+    for (const target of input.markets ?? []) this.linkMarket(thesis.id, target)
+    this.touch(thesis.id)
+    return this.write(thesis.id)
   }
 
   /** Closes a thesis with the reason ("replaced by the hike thesis"). */
@@ -425,7 +509,16 @@ export class Views {
     target?: string
     linkId?: number
     direction: Direction
-    strength: Strength
+    /** The old label; when a likelihood ratio is given it is derived from it. */
+    strength?: Strength
+    /** How many times more likely this report is if the market resolves Yes than if No (or the reverse, per direction). */
+    lr?: number
+    /** How sure we are the report is accurate. */
+    pTrue?: number
+    /** A search that found nothing. It moves nothing unless it is diagnostic and carries a likelihood ratio. */
+    kind?: "evidence" | "not_found"
+    /** Evidence that decides the market (the resolving event itself); it does not fade before resolution. */
+    resolutive?: boolean
     summary: string
     quote?: string
     sourceUrl?: string
@@ -445,6 +538,10 @@ export class Views {
     if (!thesisId && !target && input.linkId === undefined)
       throw new Error("evidence must bear on something: give a ticker, a thesis, a claim or a map link")
     if (input.sourceKind === "web") requireArticle(input.sourceUrl)
+    if (input.lr !== undefined && !(input.lr >= 1)) throw new Error("a likelihood ratio is 1 or more; say the direction with for or against")
+    if (input.pTrue !== undefined && !(input.pTrue > 0.5 && input.pTrue <= 1)) throw new Error("how sure the report is accurate: above 0.5, at most 1")
+    if (input.lr === undefined && input.strength === undefined) throw new Error("give a likelihood ratio")
+    const strength: Strength = input.strength ?? (input.lr! >= 3 ? "strong" : input.lr! >= 2 ? "medium" : "weak")
     const duplicate = this.evidence({ thesisId, claimId, target }).find(
       (e) => e.summary === input.summary && (e.sourceUrl ?? "") === (input.sourceUrl ?? "") && (e.linkId ?? -1) === (input.linkId ?? -1),
     )
@@ -452,8 +549,8 @@ export class Views {
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at, session_id, branch_id)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at, session_id, branch_id, lr, p_true, kind, resolutive)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         thesisId ?? null,
@@ -461,7 +558,7 @@ export class Views {
         target ?? null,
         input.linkId ?? null,
         input.direction,
-        input.strength,
+        strength,
         input.summary,
         input.quote ?? null,
         input.sourceUrl ?? null,
@@ -471,6 +568,10 @@ export class Views {
         at,
         input.sessionID ?? null,
         input.branchId ?? null,
+        input.lr ?? null,
+        input.pTrue ?? null,
+        input.kind ?? "evidence",
+        input.resolutive ? 1 : 0,
       )
     return this.evidence({}).find((e) => e.id === Number(result.lastInsertRowid))!
   }
@@ -816,10 +917,50 @@ interface ThesisRow {
   outcome: string | null
   kill_triggered_at: number | null
 }
+/**
+ * Parts market to one part the desk's own view. Two papers disagree: Bridgewater's AIA Forecaster (2025)
+ * found about 2:1 on liquid prediction markets, Halawi et al. (2024) 4:1. The trader sees 2:1; 4:1 is
+ * recorded beside it (`blend_alt`) so the two can be scored against each other once markets resolve.
+ */
+export const MARKET_WEIGHT = 2
+export const ALT_MARKET_WEIGHT = 4
+/** The widest bid-ask spread at which the market's mid counts as a price to blend with. */
+export const BLENDABLE_SPREAD = 0.1
+/** Near certainty the market is usually right and the desk defers to it entirely. */
+const DEFER_BEYOND = 0.05
+
+/** The desk's own view blended with the market price at a fixed weight; at the extremes, the market. */
+export function blend(own: number, market: number, weight = MARKET_WEIGHT) {
+  if (market <= DEFER_BEYOND || market >= 1 - DEFER_BEYOND) return market
+  return (weight * market + own) / (weight + 1)
+}
+
+/** How long the desk's own view stands unblended on evidence the market had not reacted to. */
+const UNPRICED_FOR_MS = 24 * 60 * 60 * 1000
+/** Once the market has moved this share of the way to the desk's view, it has reacted. */
+const REACTED = 0.3
+
+/**
+ * The desk's forecast as it stands now. An unpriced forecast is the desk's own view until a day has passed
+ * or the market has moved 30% of the way to it; then it is the blend again.
+ */
+export function current(forecast: DeskForecast, market: number | undefined, now: Date) {
+  if (forecast.unpriced === undefined || forecast.own === undefined || market === undefined) return forecast.probability
+  const expected = forecast.own - (forecast.unpricedFrom ?? market)
+  const reacted = expected !== 0 && (market - (forecast.unpricedFrom ?? market)) / expected >= REACTED
+  const lapsed = now.getTime() - forecast.createdAt.getTime() > UNPRICED_FOR_MS
+  return reacted || lapsed ? blend(forecast.own, market) : forecast.probability
+}
+
 interface DeskForecastRow {
   id: number
   target: string
   probability: number
+  own: number | null
+  unpriced: number | null
+  unpriced_from: number | null
+  blend_alt: number | null
+  belief: string | null
   rationale: string
   market_price: number | null
   market_as_of: number | null
@@ -861,6 +1002,10 @@ interface EvidenceRow {
   link_id: number | null
   session_id: string | null
   branch_id: number | null
+  lr: number | null
+  p_true: number | null
+  kind: string | null
+  resolutive: number | null
   seen_at: number
   added_by: string
   created_at: number
@@ -896,6 +1041,11 @@ function toDeskForecast(row: DeskForecastRow): DeskForecast {
     id: row.id,
     target: row.target,
     probability: row.probability,
+    own: row.own ?? undefined,
+    unpriced: row.unpriced ?? undefined,
+    unpricedFrom: row.unpriced_from ?? undefined,
+    blendAlt: row.blend_alt ?? undefined,
+    belief: row.belief === "yes" || row.belief === "no" ? row.belief : undefined,
     rationale: row.rationale,
     marketPrice: row.market_price ?? undefined,
     marketAsOf: row.market_as_of === null ? undefined : new Date(row.market_as_of),
@@ -940,6 +1090,10 @@ function toEvidence(row: EvidenceRow): Evidence {
     quote: row.quote ?? undefined,
     sourceUrl: row.source_url ?? undefined,
     sourceKind: row.source_kind as Evidence["sourceKind"],
+    lr: row.lr ?? undefined,
+    pTrue: row.p_true ?? undefined,
+    kind: row.kind === "not_found" ? "not_found" : "evidence",
+    resolutive: row.resolutive === 1,
     linkId: row.link_id ?? undefined,
     sessionID: row.session_id ?? undefined,
     branchId: row.branch_id ?? undefined,

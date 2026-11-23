@@ -67,6 +67,9 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/src/util/permission.ts`, `routes/session/permission.tsx` | A `thesis` permission renders as a thesis card with **Save thesis** / **Not now** | The desk asks before saving a view, with the same buttons as a file edit |
 | `packages/tui/src/component/prompt/autocomplete.tsx` | A command typed out in full runs on the first Enter; `suggested` commands rank higher while filtering | No double Enter; `/s` finds `/search` first |
 | `packages/core/src/tool/plugin/websearch.ts` | First web search uses the available providers without the consent form (form code removed) | The researcher must not stop on a setup question |
+| `packages/core/src/plugin/websearch/tinyfish.ts` | Fails with the reason when keyless TinyFish's daily limit is used up (it arrives as a "result" linking to sign-up) or the reply can't be read, instead of returning it as results or as none | Agents read both as "searched and found nothing", which the research method treats as evidence |
+| `packages/core/src/plugin/websearch/provider.ts`, `src/websearch.ts` | New `WebSearchProvider.Exhausted`: a used-up quota is rested and the query moves to another provider, like a 429 | A chat sticks to one keyless provider; when its quota ran out, every search in that chat failed while four others were free |
+| `packages/core/test/plugin/websearch.test.ts`, `test/websearch.test.ts` | Tests for the daily-limit failure and the failover | Guards the above |
 
 ## Paper trading (step 6)
 

@@ -44,3 +44,17 @@ def test_the_database_is_opened_read_only():
     with pytest.raises(Exception):
         with data._connect() as db:
             db.execute("insert into alias (alias, target) values ('x', 'y')")
+
+
+def test_the_map_and_routes_load():
+    graph = data.graph()
+    assert set(graph) == {"nodes", "links"}
+    assert {"weight", "from_node", "to_node"} <= set(graph["links"].columns)
+    assert "chance" in data.routes().columns
+    assert {"q", "market", "desk"} <= set(data.beliefs().columns)
+
+
+def test_find_matches_every_word():
+    found = data.find("rain")
+    assert list(found["ticker"]) == ["RAIN-TMRW-JAN26"]
+    assert data.find("rain snow").empty

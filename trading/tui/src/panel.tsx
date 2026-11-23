@@ -245,7 +245,7 @@ export function TabsPanel(props: {
 // ----- markets -----
 
 type MarketsData = { counts: Record<string, number>; rows: MarketRow[] }
-type MarketRow = { eventId: string; ticker: string; question: string; yes?: number; move?: number; holds: boolean; orderOpen: boolean; event?: string }
+type MarketRow = { eventId: string; ticker: string; question: string; yes?: number; move?: number; holds: boolean; orderOpen: boolean; event?: string; map?: number; desk?: number; own?: number; belief?: "yes" | "no" }
 type MarketDetailData = {
   detail: {
     eventId: string
@@ -254,14 +254,18 @@ type MarketDetailData = {
     ends?: string
     outcomes: { id: string; outcome?: string; price?: number }[]
     move?: number
-    forecast?: { probability: number; by: "trader" | "desk" }
+    forecast?: { probability: number; own?: number; belief?: "yes" | "no"; by: "trader" | "desk" }
     positions: { ticker: string; shares: number; avgCost: number; pnl?: number }[]
     orders: { id: number; side: string; shares: number; limitPrice: number; ticker?: string }[]
     cases?: { cases: { case: string; resolves: "yes" | "no" }[]; clause?: string }
+    /** The map's probability and its three biggest reasons, in log-odds. */
+    belief?: { q: number; desk?: number; contributions: { label: string; value: number; via: string[] }[] }
     others?: { title: string; markets: { eventId: string; label: string; yes?: number; holds: boolean }[] }
     rules: string
   }
 }
+
+const percent = (p: number) => `${Math.round(p * 100)}%`
 
 function Markets(props: { theme: Theme; width: number; data: MarketsData; selected: number; onOpen: (eventId: string) => void }) {
   return (
@@ -277,6 +281,18 @@ function Markets(props: { theme: Theme; width: number; data: MarketsData; select
               <b>{cents(row.yes)}</b>
             </span>
             <Move theme={props.theme} move={row.move} />
+            <Show when={row.map !== undefined || row.desk !== undefined}>
+              <span style={{ fg: props.theme.text.muted }}>
+                {`  ${[
+                  row.own === undefined ? "" : `forecast ${percent(row.own)}`,
+                  row.desk === undefined || row.desk === row.own ? "" : `recorded ${percent(row.desk)}`,
+                  row.belief ? `belief ${row.belief === "yes" ? "Yes" : "No"}` : "",
+                  row.map === undefined ? "" : `map ${percent(row.map)}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}`}
+              </span>
+            </Show>
             <Show when={row.holds || row.orderOpen}>
               <span style={{ fg: props.theme.text.feedback.warning.base }}>
                 {`  ${[row.holds ? "you hold" : "", row.orderOpen ? "order open" : ""].filter(Boolean).join(" · ")}`}
@@ -337,10 +353,33 @@ function MarketDetail(props: {
           {(forecast) => (
             <text wrapMode="none">
               <span style={{ fg: t().text.base }}>
-                <b>{`${Math.round(forecast().probability * 100)}%`}</b>
+                <b>{`${Math.round((forecast().own ?? forecast().probability) * 100)}%`}</b>
               </span>
-              <span style={{ fg: t().text.muted }}>{forecast().by === "desk" ? "   AI, from the desk's research" : "   yours"}</span>
+              <span style={{ fg: t().text.muted }}>
+                {forecast().by === "desk"
+                  ? `   the desk's forecast${forecast().own !== undefined && Math.round(forecast().own! * 100) !== Math.round(forecast().probability * 100) ? `; recorded ${Math.round(forecast().probability * 100)}% blended with the market` : ""}${forecast().belief ? `. Belief: resolves ${forecast().belief === "yes" ? "Yes" : "No"}` : ""}`
+                  : "   yours"}
+              </span>
             </text>
+          )}
+        </Show>
+        <Show when={d().belief}>
+          {(belief) => (
+            <>
+              <text wrapMode="none">
+                <span style={{ fg: t().text.base }}>
+                  <b>{percent(belief().q)}</b>
+                </span>
+                <span style={{ fg: t().text.muted }}>   the map: links, evidence and forecasts combined</span>
+              </text>
+              <For each={belief().contributions}>
+                {(c) => (
+                  <text fg={t().text.muted} wrapMode="none">
+                    {clip(`  ${c.value >= 0 ? "▲" : "▼"} ${c.via.length ? `via ${c.via.at(-1)}: ` : ""}${c.label}`, props.width)}
+                  </text>
+                )}
+              </For>
+            </>
           )}
         </Show>
       </Section>

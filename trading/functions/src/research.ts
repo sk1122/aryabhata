@@ -117,7 +117,7 @@ export const map: Fn<MapData> = {
   tool: {
     name: "map_read",
     description:
-      "The causal map around a market ticker or a driver (e.g. 'US strikes on Iran'): what moves it and what it moves, with how strongly and why.",
+      "The causal map around a market ticker or a driver (e.g. 'US strikes on Iran'): what moves it and what it moves, with how strongly and why, and the probability the map computes from links, evidence and the desk's forecasts, with what contributes most.",
   },
   async run({ instrumentId, args }, world) {
     const subject = instrumentId ?? args.join(" ")
@@ -136,14 +136,28 @@ export const map: Fn<MapData> = {
       ? { node: around.node, causes: around.causes.map((l) => view(l, "from")), effects: around.effects.map((l) => view(l, "to")) }
       : { causes: [], effects: [] }
     const title = around?.node.title ?? subject
+    const nodeId = around?.node.id ?? (instrumentId ? world.storedTicker(instrumentId)?.eventId : undefined)
+    const belief = nodeId ? world.research.beliefs().get(nodeId) : undefined
+    const pct = (p: number) => `${Math.round(p * 100)}%`
+    const beliefLines = belief
+      ? [
+          `The map's probability: ${pct(belief.q)} (${belief.kind === "market" ? `market ${belief.market === undefined ? "n/a" : pct(belief.market)}` : `base rate ${pct(belief.prior)}`}${belief.desk === undefined ? "" : `, desk ${pct(belief.desk)}`}).`,
+          ...belief.contributions
+            .slice(0, 5)
+            .map((c) => `  ${c.value >= 0 ? "+" : ""}${c.value.toFixed(2)} log-odds ${c.via.length ? `via ${c.via.join(" → ")}: ` : ""}${c.label}`),
+        ]
+      : []
     const line = (l: LinkView, arrow: string) =>
       `  #${l.id} ${arrow} ${l.other} (${l.effect}, ${l.strength}${l.status === "proposed" ? ", proposed" : ""}; ${l.evidence} evidence): ${l.why}`
     return {
       title: `Map · ${title}`,
       notice: `Map: ${data.causes.length} causes, ${data.effects.length} effects`,
-      text: around
-        ? [`Causal map around "${title}":`, "Moved by:", ...data.causes.map((l) => line(l, "←")), "Moves:", ...data.effects.map((l) => line(l, "→"))].join("\n")
-        : `Nothing on the map for "${title}" yet.`,
+      text: [
+        ...(around
+          ? [`Causal map around "${title}":`, "Moved by:", ...data.causes.map((l) => line(l, "←")), "Moves:", ...data.effects.map((l) => line(l, "→"))]
+          : [`No links on the map for "${title}" yet.`]),
+        ...beliefLines,
+      ].join("\n"),
       data,
     }
   },
@@ -162,7 +176,8 @@ export const explored: Fn<ExploredData> = {
   instrument: "none",
   tool: {
     name: "explore_read",
-    description: "This chat's exploration: each possibility with its id, state (open, explored, ruled out) and whether it has gone stale.",
+    description:
+      "This chat's exploration: each route with its id, state (open, exploring, explored, ruled out), who explored it, how likely it is, what it would do to a market, and whether it has gone stale. Ends with the open routes ranked by how much resolving them could move a market: start the next wave from the top.",
   },
   async run({ sessionID }, world) {
     if (!sessionID) throw new FnError("Open a chat first")
@@ -181,13 +196,42 @@ export const explored: Fn<ExploredData> = {
       related: related.map((r) => ({ sessionID: r.sessionID, title: r.root.title, explored: r.explored, ruledOut: r.ruledOut, open: r.open, stale: r.stale, updatedAt: r.root.updatedAt.toISOString() })),
     }
     const mark = { open: "○", exploring: "◐", explored: "✓", ruled_out: "✕" }
+    const byId = new Map(tree.map((b) => [b.id, b]))
+    const ifTickers = new Map(
+      await Promise.all(tree.filter((b) => b.ifTarget).map(async (b) => [b.id, (await world.instrument(b.ifTarget!)).ticker] as const)),
+    )
+    // Value of information: how likely the route is, times how far it would move its market from today's price.
+    const value = (b: Branch) => {
+      const now = b.ifTarget ? midOf(world.storedQuote(b.ifTarget)) : undefined
+      return b.chance !== undefined && b.ifProbability !== undefined && now !== undefined ? b.chance * Math.abs(b.ifProbability - now) : undefined
+    }
+    const detail = (b: Branch) =>
+      [
+        b.agent ? ` (${b.agent})` : "",
+        b.chance === undefined ? "" : ` chance ${Math.round(b.chance * 100)}%`,
+        b.ifProbability === undefined ? "" : `; if it happens ${ifTickers.get(b.id)} → ${Math.round(b.ifProbability * 100)}%`,
+      ].join("")
+    const open = tree.filter((b) => b.state === "open").toSorted((a, b) => (value(b) ?? -1) - (value(a) ?? -1))
     return {
       title: "Explored",
       notice: `${tree.length} possibilities`,
       text: tree.length
-        ? data.branches
-            .map((b) => `${"  ".repeat(b.depth)}${mark[b.state]} #${b.id} ${b.title}${b.ticker ? ` [${b.ticker}]` : ""}${b.stale ? " (stale: its market moved)" : ""}${b.reason ? ` — ${b.reason}` : ""}`)
-            .join("\n")
+        ? [
+            ...data.branches.map(
+              (b) =>
+                `${"  ".repeat(b.depth)}${mark[b.state]} #${b.id} ${b.title}${b.ticker ? ` [${b.ticker}]` : ""}${detail(byId.get(b.id)!)}${b.stale ? " (stale: its market moved)" : ""}${b.reason ? ` — ${b.reason}` : ""}`,
+            ),
+            ...(open.length
+              ? [
+                  "",
+                  "Open routes, most valuable first:",
+                  ...open.map((b) => {
+                    const v = value(b)
+                    return `  #${b.id} ${b.title}${v === undefined ? " (no chance or if-forecast yet: add them with explore_if to rank it)" : ` — could move ${ifTickers.get(b.id)} by ${Math.round(v * 100)} expected points`}`
+                  }),
+                ]
+              : []),
+          ].join("\n")
         : "Nothing explored in this chat yet.",
       data,
     }

@@ -7,6 +7,7 @@ import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { HttpClientError } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
+import { WebSearchProvider } from "./plugin/websearch/provider.js"
 import { KV } from "./kv.js"
 import { State } from "./state.js"
 
@@ -205,10 +206,12 @@ const layer = Layer.effect(
             if (result._tag === "Success") return new Response({ providerID: provider.id, results: result.success })
             const cause = result.failure
             const error = new RequestError({ providerID: provider.id, cause })
-            if (choice !== "random" || !HttpClientError.isHttpClientError(cause) || cause.response?.status !== 429)
-              return yield* error
+            const exhausted = cause instanceof WebSearchProvider.Exhausted
+            const limited = HttpClientError.isHttpClientError(cause) && cause.response?.status === 429
+            if (choice !== "random" || !(limited || exhausted)) return yield* error
             const now = yield* Clock.currentTimeMillis
-            cooldown = { until: now + cooldownMillis(cause.response.headers["retry-after"], now), error }
+            const wait = exhausted ? cause.retryAfterMs : cooldownMillis(limited ? cause.response?.headers["retry-after"] : undefined, now)
+            cooldown = { until: now + wait, error }
             cooldowns.set(provider.id, cooldown)
           }
           provider = randomProvider(yield* Clock.currentTimeMillis, affinity, attempted)

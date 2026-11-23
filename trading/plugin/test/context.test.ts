@@ -23,3 +23,36 @@ describe("context block", () => {
     expect(block).not.toContain("Book")
   })
 })
+
+describe("waking the desk as sub-agents report", () => {
+  const now = new Date("2026-01-01T12:00:00Z")
+  const report = (sessionID: string) => `<subagent sessionID="${sessionID}" state="completed" description="x">\nfound things\n</subagent>`
+  const setup = () => {
+    const world = new World({ path: ":memory:", venues: [new DummyVenue()], now: () => now })
+    const a = world.research.openBranch("chat-1", { title: "Oil supply" })
+    const b = world.research.openBranch("chat-1", { title: "Fed path" })
+    world.research.linkSubagent(a.id, "sub-a", "researcher")
+    world.research.linkSubagent(b.id, "sub-b", "researcher")
+    return { world, a, b }
+  }
+
+  test("an agent reports while another is out: one line, no synthesis yet", () => {
+    const { world } = setup()
+    const block = contextBlock(world, "chat-1", report("sub-a"), now)
+    expect(block).toContain('An agent just reported; still out: "Fed path".')
+    expect(block).not.toContain("last agent out")
+  })
+
+  test("the last agent reports: write the synthesis across every report", () => {
+    const { world, a } = setup()
+    world.research.settleBranch("chat-1", a.id, "explored")
+    const block = contextBlock(world, "chat-1", report("sub-b"), now)
+    expect(block).toContain("That was the last agent out. Now write the synthesis")
+    expect(block).not.toContain("still out")
+  })
+
+  test("the trader asks while agents are out: say what is running and stop", () => {
+    const { world } = setup()
+    expect(contextBlock(world, "chat-1", "what's happening with oil?", now)).toContain('Still researching: "Oil supply", "Fed path".')
+  })
+})
