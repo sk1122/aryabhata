@@ -273,7 +273,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                     ? { reject: "Not now", once: "Save thesis", edit: "Edit first" }
                     : { reject: "Not now", once: "Save thesis" }
                   : props.request.action === "order"
-                  ? { reject: "Cancel", once: card ? "Place paper order" : "Place" }
+                  ? { reject: "Cancel", once: card?.confirm ?? "Place" }
                   : props.request.save?.length
                   ? {
                       once: permissionOptionLabel("once"),

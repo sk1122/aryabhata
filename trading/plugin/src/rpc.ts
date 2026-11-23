@@ -20,7 +20,7 @@ const Scope = Schema.Union([
 /** What changed, so the TUI refreshes only the tab or page that shows it. */
 const Changed = Schema.Struct({
   sessionID: Schema.optional(Schema.String),
-  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases", "home"]),
+  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases", "home", "live"]),
 })
 
 const Command = Schema.Struct({
@@ -85,7 +85,7 @@ export const Definition = Rpc.define({
     page: {
       input: Schema.toStandardSchemaV1(
         Schema.Struct({
-          page: Schema.Literals(["home", "thesis", "holdings", "record"]),
+          page: Schema.Literals(["home", "thesis", "holdings", "record", "live"]),
           id: Schema.optional(Schema.String),
           sessionIDs: Schema.optional(Schema.Array(Schema.String)),
           since: Schema.optional(Schema.Number),
@@ -99,6 +99,21 @@ export const Definition = Rpc.define({
       output: Schema.toStandardSchemaV1(
         Schema.Struct({ account: Schema.Literals(["paper", "live"]), equity: Schema.Number, pnl: Schema.Number, panel: Schema.Boolean }),
       ),
+    },
+    /**
+     * The live account: `setup` saves the public address and reads it once; `status` asks the signer;
+     * `cancel` cancels a live order through the signer.
+     */
+    live: {
+      input: Schema.toStandardSchemaV1(
+        Schema.Union([
+          Schema.Struct({ action: Schema.Literal("setup"), address: Schema.String }),
+          Schema.Struct({ action: Schema.Literal("status") }),
+          Schema.Struct({ action: Schema.Literal("cancel"), orderId: Schema.String }),
+        ]),
+      ),
+      output: Schema.toStandardSchemaV1(Schema.Unknown),
+      errors: { invalid: Schema.toStandardSchemaV1(Schema.Struct({})) },
     },
     /** Cancels a resting paper limit order. */
     limit: {

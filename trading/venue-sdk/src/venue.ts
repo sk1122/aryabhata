@@ -57,6 +57,8 @@ export interface Venue {
   resolution(instrumentId: string): Promise<Resolution | null>
   /** Open markets that moved most in the last day, largest move first: each market's first outcome and its change. Optional. */
   movers?(limit: number): Promise<{ instrument: Instrument; change24h: number }[]>
+  /** USD the account holds to trade with, read from public data. Optional. */
+  cash?(account: Account): Promise<number>
 }
 
 export class UnsupportedError extends Error {

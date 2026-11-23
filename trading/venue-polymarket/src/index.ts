@@ -33,6 +33,13 @@ export const POLYMARKET = {
   data: "https://data-api.polymarket.com/v2",
 } as const
 
+/** Polygon, where Polymarket's collateral lives: pUSD (6 decimals, backed by USDC) and public RPCs. */
+export const POLYGON = {
+  /** Public RPCs, tried in order. */
+  rpcs: ["https://polygon-bor-rpc.publicnode.com", "https://polygon.drpc.org"],
+  pusd: "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",
+} as const
+
 const VENUE = "polymarket"
 const instrumentId = (tokenId: string) => `${VENUE}:${tokenId}`
 const eventId = (conditionId: string) => `${VENUE}:${conditionId}`
@@ -190,6 +197,27 @@ export class PolymarketVenue implements Venue {
       asOf,
       source: "polymarket:data/positions",
     }))
+  }
+
+  /** The account's pUSD on Polygon, the collateral Polymarket trades with. Public, no key. */
+  async cash(account: Account) {
+    const call = { to: POLYGON.pusd, data: `0x70a08231${account.ref.slice(2).toLowerCase().padStart(64, "0")}` }
+    const errors: string[] = []
+    for (const rpc of POLYGON.rpcs) {
+      const response = await this.fetch(rpc, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [call, "latest"] }),
+      }).catch((error: unknown) => error as Error)
+      if (response instanceof Error || !response.ok) {
+        errors.push(`${rpc}: ${response instanceof Error ? response.message : response.status}`)
+        continue
+      }
+      const body = (await response.json()) as { result?: string; error?: { message: string } }
+      if (body.result) return Number(BigInt(body.result)) / 1e6
+      errors.push(`${rpc}: ${body.error?.message ?? "no result"}`)
+    }
+    throw new Error(`could not read the pUSD balance: ${errors.join("; ")}`)
   }
 
   async fills(account: Account, since?: Date): Promise<Fill[]> {

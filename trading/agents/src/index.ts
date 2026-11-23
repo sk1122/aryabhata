@@ -92,7 +92,9 @@ export const AGENTS: readonly AgentDef[] = [
       // Paper trading: reading the book is open; every order asks the trader: Place or Cancel.
       allow("paper_book"),
       allow("risk_read"),
+      allow("order"),
       allow("paper_order"),
+      // Every order asks, paper or live: the trader chooses Place or Cancel on the card.
       { action: "order", resource: "*", effect: "ask" },
       ...toolOutput,
     ],

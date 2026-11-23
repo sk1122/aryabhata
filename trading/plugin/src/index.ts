@@ -1,6 +1,7 @@
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
+import { defaultRegistry, FnError, liveImpact, livePage, liveSetup, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
+import { ask as askSigner } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
@@ -123,6 +124,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           }),
         page: (input) =>
           Effect.gen(function* () {
+            if (input.page === "live") return json(yield* Effect.promise(() => readLive()))
             if (input.page !== "home") return json(yield* Effect.promise(() => readPage(world, { page: input.page as "thesis" | "holdings" | "record", id: input.id })))
             const sessionIDs = [...(input.sessionIDs ?? [])]
             const since = new Date(input.since ?? Date.now() - 24 * 60 * 60 * 1000)
@@ -150,6 +152,20 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             const book = yield* Effect.promise(() => world.paper.book())
             return { account: "paper" as const, equity: book.equity, pnl: book.pnl, panel }
           }),
+        live: (input, context) =>
+          Effect.tryPromise({
+            try: async (): Promise<unknown> => {
+              if (input.action === "setup") return json(await liveSetup(world, input.address))
+              if (input.action === "status") return json(await signerStatus().catch((error: Error) => ({ running: false, reason: error.message })))
+              const reply = await askSigner({ type: "cancel", orderId: input.orderId })
+              if (reply.type !== "cancelled") throw new FnError(reply.type === "refused" ? reply.reason : "the signer gave no answer")
+              return { cancelled: reply.orderId }
+            },
+            catch: (cause) => cause,
+          }).pipe(
+            Effect.tap((result) => (input.action === "status" ? Effect.void : changed({ kind: "live" }))),
+            Effect.catch((cause) => Effect.fail(context.error("invalid", cause instanceof Error ? cause.message : String(cause), {}))),
+          ),
         limit: (input, context) =>
           Effect.try({ try: () => world.paper.cancel(input.id), catch: (cause) => cause }).pipe(
             Effect.andThen(() => changed({ kind: "paper" })),
@@ -160,8 +176,23 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       .pipe(Effect.orDie)
 
     /** Tells the TUI what changed, so it refreshes only that tab or page. */
-    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" }): Effect.Effect<void> =>
+    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" | "live" }): Effect.Effect<void> =>
       registration.events.emit("changed", data).pipe(Effect.ignore)
+
+    /** Portfolio's Live view: the account from public data, plus the signer's state and open orders. */
+    const readLive = async () => {
+      const page = await livePage(world)
+      const signer = await signerStatus().catch((error: Error) => ({ running: false as const, reason: error.message }))
+      const orders = signer.running ? await askSigner({ type: "orders" }).catch(() => undefined) : undefined
+      return {
+        ...page,
+        signer,
+        orders: (orders?.type === "orders" ? orders.orders : []).map((o) => {
+          const listed = world.storedTicker(`polymarket:${o.tokenId}`)
+          return { ...o, ticker: listed?.ticker, question: listed ? String(listed.terms.question ?? listed.name) : o.tokenId, outcome: listed?.outcome ?? undefined }
+        }),
+      }
+    }
 
     /** Records that a chat touched a market, with its Yes price the first time. */
     const markChat = (sessionID: string, instrumentId: string, via: "trader" | "desk") => {
@@ -463,79 +494,113 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         "theses",
       )
 
-      editor.add({
-        name: "paper_order",
-        description:
-          "Propose a paper trade when the trader asks for one. The trader sees an order card with the live fill price, fees, what it pays either way, the rule that decides the market and the limits after, and chooses Place or Cancel. With limitPrice the order rests until the book reaches that price. Never call it unless the trader asked to trade.",
-        input: Schema.Struct({
-          ticker: Ticker,
-          side: Schema.Literals(["buy", "sell"]),
-          shares: Schema.optional(Schema.Number),
-          usd: Schema.optional(Schema.Number.annotate({ description: "Dollars to spend, instead of shares" })),
-          limitPrice: Schema.optional(Schema.Number.annotate({ description: "Rest the order at this price (0.01 to 0.99) instead of filling at market" })),
-          thesis: Schema.optional(Schema.String.annotate({ description: "Thesis id this trade expresses" })),
-        }),
-        execute: (input, context) =>
-          Effect.gen(function* () {
-            const instrumentId = world.views.target(input.ticker)
-            if (!instrumentId || instrumentId.startsWith("user:")) return yield* fail(new Error(`unknown market ${input.ticker}`))
-            const limit = input.limitPrice
-            if (limit !== undefined && !(limit > 0 && limit < 1)) return yield* fail(new Error("a limit price is between 0.01 and 0.99"))
-            // A limit order in dollars buys as many shares as the dollars cover at the limit.
-            const shares = limit !== undefined && input.shares === undefined && input.usd !== undefined ? Math.floor(input.usd / limit) : input.shares
-            const order: { instrumentId: string; side: "buy" | "sell"; shares?: number; usd?: number; thesisId?: string } = {
-              instrumentId,
-              side: input.side,
-              shares,
-              usd: limit !== undefined ? undefined : input.usd,
-              thesisId: input.thesis ? world.views.thesis(input.thesis)?.id : undefined,
-            }
-            // The card asks; "change" on its thesis row comes back as a rejection naming the thesis, and
-            // the order is priced again for that thesis and asked again.
-            const ask = (thesisId: string | undefined): Effect.Effect<{ preview: OrderPreview; thesisId?: string }, ToolFailure | Tool.Error> =>
-              Effect.gen(function* () {
-                const preview = yield* Effect.tryPromise({ try: () => world.paper.preview({ ...order, thesisId }), catch: fail })
-                const card = yield* Effect.tryPromise({ try: () => orderCard(world, preview, { limitPrice: limit }), catch: fail })
-                const changed = yield* ctx.permission
-                  .assert({
-                    sessionID: context.sessionID,
-                    agent: context.agent,
-                    action: "order",
-                    resources: [preview.ticker],
-                    metadata: { title: `${preview.side === "buy" ? "Buy" : "Sell"} ${preview.ticker}`, lines: orderLines(orderOutput(world, preview, false).data), card },
-                    source: { type: "tool", messageID: context.messageID, id: context.id },
-                  })
-                  .pipe(
-                    Effect.as(undefined),
-                    Effect.catch((error) => {
-                      const message = String((error as { message?: unknown }).message ?? "")
-                      return message.startsWith("CHANGE THESIS ") ? Effect.succeed(message.slice("CHANGE THESIS ".length).trim()) : Effect.fail(error)
+      // One order tool for paper and real money. `paper_order` stays as a deprecated alias of the paper
+      // account until the next minor version.
+      const orderTool = (name: "order" | "paper_order") =>
+        editor.add({
+          name,
+          description:
+            name === "paper_order"
+              ? "Deprecated: use `order`. Propose a paper trade when the trader asks for one."
+              : "Propose a trade when the trader asks for one, on paper (the default) or on their live Polymarket account when they say so. The trader sees an order card with the fill price, fees, what it pays either way, the rule that decides the market and the limits after, and chooses Place or Cancel. With limitPrice the order rests until the book reaches that price. Never call it unless the trader asked to trade, and use the live account only when they asked for real money.",
+          input: Schema.Struct({
+            ticker: Ticker,
+            side: Schema.Literals(["buy", "sell"]),
+            shares: Schema.optional(Schema.Number),
+            usd: Schema.optional(Schema.Number.annotate({ description: "Dollars to spend, instead of shares" })),
+            limitPrice: Schema.optional(Schema.Number.annotate({ description: "Rest the order at this price (0.01 to 0.99) instead of filling at market" })),
+            thesis: Schema.optional(Schema.String.annotate({ description: "Thesis id this trade expresses" })),
+            account: Schema.optional(Schema.Literals(["paper", "live"]).annotate({ description: "paper (default) or live: real money through the trader's signer" })),
+          }),
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const live = name === "order" && input.account === "live"
+              const instrumentId = world.views.target(input.ticker)
+              if (!instrumentId || instrumentId.startsWith("user:")) return yield* fail(new Error(`unknown market ${input.ticker}`))
+              const limit = input.limitPrice
+              if (limit !== undefined && !(limit > 0 && limit < 1)) return yield* fail(new Error("a limit price is between 0.01 and 0.99"))
+              // A live order needs the signer running before the card is worth showing.
+              const signer = live ? yield* Effect.tryPromise({ try: () => signerStatus(), catch: fail }) : undefined
+              // A limit order in dollars buys as many shares as the dollars cover at the limit.
+              const shares = limit !== undefined && input.shares === undefined && input.usd !== undefined ? Math.floor(input.usd / limit) : input.shares
+              const order: { instrumentId: string; side: "buy" | "sell"; shares?: number; usd?: number; thesisId?: string } = {
+                instrumentId,
+                side: input.side,
+                shares,
+                usd: limit !== undefined ? undefined : input.usd,
+                thesisId: input.thesis ? world.views.thesis(input.thesis)?.id : undefined,
+              }
+              // The card asks; "change" on its thesis row comes back as a rejection naming the thesis, and
+              // the order is priced again for that thesis and asked again.
+              const ask = (thesisId: string | undefined): Effect.Effect<{ preview: OrderPreview; thesisId?: string }, ToolFailure | Tool.Error> =>
+                Effect.gen(function* () {
+                  const preview = yield* Effect.tryPromise({ try: () => world.paper.preview({ ...order, thesisId }), catch: fail })
+                  const pay = limit !== undefined ? preview.shares * limit + preview.fee : preview.cash
+                  const check = signer
+                    ? { ...(yield* Effect.tryPromise({ try: () => liveImpact(world, preview, pay), catch: fail })), caps: signer.caps, spentToday: signer.spentToday }
+                    : undefined
+                  const card = yield* Effect.tryPromise({ try: () => orderCard(world, preview, { limitPrice: limit, live: check }), catch: fail })
+                  const changed = yield* ctx.permission
+                    .assert({
+                      sessionID: context.sessionID,
+                      agent: context.agent,
+                      action: "order",
+                      resources: [preview.ticker],
+                      metadata: { title: `${live ? "Live: " : ""}${preview.side === "buy" ? "Buy" : "Sell"} ${preview.ticker}`, lines: orderLines(orderOutput(world, preview, false).data), card },
+                      source: { type: "tool", messageID: context.messageID, id: context.id },
+                    })
+                    .pipe(
+                      Effect.as(undefined),
+                      Effect.catch((error) => {
+                        const message = String((error as { message?: unknown }).message ?? "")
+                        return message.startsWith("CHANGE THESIS ") ? Effect.succeed(message.slice("CHANGE THESIS ".length).trim()) : Effect.fail(error)
+                      }),
+                    )
+                  if (changed === undefined) return { preview, thesisId: preview.thesisId }
+                  return yield* ask(changed === "none" ? undefined : changed)
+                })
+              const asked = yield* ask(order.thesisId)
+              const preview = asked.preview
+              order.thesisId = asked.thesisId
+              markChat(context.sessionID, instrumentId, "desk")
+              if (live) {
+                // Polymarket takes limit orders only: "at market" is a limit at the last level the preview
+                // walks, so it fills now at the prices the card showed and no worse.
+                const price = limit ?? preview.levels.at(-1)?.price
+                if (price === undefined) return yield* fail(new Error("the book has no price to fill at"))
+                const reply = yield* Effect.tryPromise({
+                  try: () =>
+                    askSigner({
+                      type: "place",
+                      order: { tokenId: nativeToken(instrumentId), side: input.side, shares: Math.floor(preview.shares * 100) / 100, limitPrice: price, approvedAt: Date.now() },
                     }),
-                  )
-                if (changed === undefined) return { preview, thesisId: preview.thesisId }
-                return yield* ask(changed === "none" ? undefined : changed)
-              })
-            const asked = yield* ask(order.thesisId)
-            const preview = asked.preview
-            order.thesisId = asked.thesisId
-            markChat(context.sessionID, instrumentId, "desk")
-            if (limit !== undefined) {
-              const rested = yield* Effect.tryPromise({
-                try: () => world.paper.rest({ instrumentId, side: input.side, shares: preview.shares, limitPrice: limit, thesisId: preview.thesisId, by: String(context.agent) }),
+                  catch: fail,
+                })
+                if (reply.type !== "placed") return yield* fail(new Error(reply.type === "refused" ? `Not placed: ${reply.reason}` : "Not placed: the signer gave no answer"))
+                yield* changed({ sessionID: context.sessionID, kind: "live" })
+                return {
+                  content: `Live order ${reply.orderId} ${reply.test ? "signed with a test key and not posted" : `placed on Polymarket (${reply.status})`}: ${input.side} ${Math.floor(preview.shares * 100) / 100} ${preview.ticker} at ${(price * 100).toFixed(1)}¢ or better.`,
+                }
+              }
+              if (limit !== undefined) {
+                const rested = yield* Effect.tryPromise({
+                  try: () => world.paper.rest({ instrumentId, side: input.side, shares: preview.shares, limitPrice: limit, thesisId: preview.thesisId, by: String(context.agent) }),
+                  catch: fail,
+                })
+                yield* changed({ sessionID: context.sessionID, kind: "paper" })
+                return { content: `Limit order #${rested.id} placed (paper): ${rested.side} ${rested.shares} ${preview.ticker} at ${(limit * 100).toFixed(1)}¢ or better. It fills whole when the book reaches that price.` }
+              }
+              // The trader saw any breach on the card and chose Place: that is the override.
+              const placed = yield* Effect.tryPromise({
+                try: () => world.paper.place({ ...order, override: true, by: String(context.agent) }),
                 catch: fail,
               })
               yield* changed({ sessionID: context.sessionID, kind: "paper" })
-              return { content: `Limit order #${rested.id} placed (paper): ${rested.side} ${rested.shares} ${preview.ticker} at ${(limit * 100).toFixed(1)}¢ or better. It fills whole when the book reaches that price.` }
-            }
-            // The trader saw any breach on the card and chose Place: that is the override.
-            const placed = yield* Effect.tryPromise({
-              try: () => world.paper.place({ ...order, override: true, by: String(context.agent) }),
-              catch: fail,
-            })
-            yield* changed({ sessionID: context.sessionID, kind: "paper" })
-            return { content: orderOutput(world, placed, true).text }
-          }),
-      })
+              return { content: orderOutput(world, placed, true).text }
+            }),
+        })
+      orderTool("order")
+      orderTool("paper_order")
 
       editor.add({
         name: "thesis_save",
@@ -664,4 +729,17 @@ function textOf(message: { content: unknown }) {
   if (typeof message.content === "string") return message.content
   if (!Array.isArray(message.content)) return ""
   return message.content.flatMap((part: { type?: string; text?: string }) => (part.type === "text" && part.text ? [part.text] : [])).join(" ")
+}
+
+/** The signer's state, or a rejection saying how to start it. Short timeout: the signer is local. */
+async function signerStatus() {
+  const reply = await askSigner({ type: "status" }, 3000)
+  if (reply.type !== "status") throw new Error("the signer gave no status")
+  if (!reply.ready) throw new Error("the signer is starting; try again in a moment")
+  return { running: true as const, address: reply.address, signer: reply.signer, test: reply.test, caps: reply.caps, spentToday: reply.spentToday }
+}
+
+/** A Polymarket token id from an instrument id. */
+function nativeToken(instrumentId: string) {
+  return instrumentId.replace(/^polymarket:/, "")
 }

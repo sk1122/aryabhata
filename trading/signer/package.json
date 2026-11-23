@@ -7,13 +7,13 @@
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./main": "./src/main.ts"
   },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {},
   "devDependencies": {
     "@tsconfig/bun": "1.0.9",
     "@types/bun": "1.4.3",
@@ -21,5 +21,9 @@
   },
   "bin": {
     "aryabhata-signer": "./src/main.ts"
+  },
+  "dependencies": {
+    "@polymarket/client": "0.20.0",
+    "viem": "2.58.2"
   }
 }

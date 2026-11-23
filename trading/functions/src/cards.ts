@@ -28,6 +28,8 @@ export interface CardSection {
 
 export interface Card {
   accent: "order" | "thesis"
+  /** The Place button's label. */
+  confirm?: string
   head: { label: string; note?: string; title: string; tag?: string; chips?: { options: string[]; selected: number } }
   sections: CardSection[]
   /** The theses an order may count toward, for the thesis row's "change". */
@@ -35,7 +37,15 @@ export interface Card {
 }
 
 /** The order card: what is bought, what it costs, what it pays either way, what decides it, and the limits after. */
-export async function orderCard(world: World, order: OrderPreview, input: { limitPrice?: number } = {}): Promise<Card> {
+/** For a live order: what the live account and the signer allow. */
+export interface LiveCheck {
+  cash?: number
+  event: { before: number; after: number; limit: number }
+  caps: { order: number; day: number }
+  spentToday: number
+}
+
+export async function orderCard(world: World, order: OrderPreview, input: { limitPrice?: number; live?: LiveCheck } = {}): Promise<Card> {
   const listed = world.storedTicker(order.instrumentId)
   const outcome = listed?.outcome ?? "Yes"
   const other = /^yes$/i.test(outcome) ? "No" : /^no$/i.test(outcome) ? "Yes" : `not ${outcome}`
@@ -76,7 +86,10 @@ export async function orderCard(world: World, order: OrderPreview, input: { limi
     ? { title: "DECIDED BY", quote: cases.clause, note: "from the market's rules, word for word" }
     : { title: "DECIDED BY", text: listed?.eventId ? await rulesOf(world, listed.eventId) : "", note: "rules as written" }
   const thesis = order.thesisId ? world.views.thesis(order.thesisId)?.title : undefined
-  const limits: CardRow[] = [
+  const live = input.live
+  const limits: CardRow[] = live
+    ? liveLimits(live, pay, impact.event.title, thesis)
+    : [
     { label: "Event", value: `${pct(impact.event.before)} to ${pct(impact.event.after)}`, note: `of ${pct(impact.event.limit)} · ${impact.event.title}` },
     ...(impact.cluster
       ? [{ label: "Linked markets", value: `${pct(impact.cluster.before)} to ${pct(impact.cluster.after)}`, note: `of ${pct(impact.cluster.limit)} · ${impact.cluster.title}` }]
@@ -86,9 +99,10 @@ export async function orderCard(world: World, order: OrderPreview, input: { limi
   ]
   return {
     accent: "order",
+    confirm: live ? "Place order" : "Place paper order",
     head: {
-      label: "PAPER ORDER",
-      note: "you asked in the chat",
+      label: live ? "ORDER" : "PAPER ORDER",
+      note: live ? "live · real money · you asked in the chat" : "you asked in the chat",
       title: `${order.side === "buy" ? "Buy" : "Sell"} ${round(order.shares)} ${outcome}`,
       tag: listed ? String(listed.terms.question ?? listed.name) : order.name,
       chips: { options: ["At market", "Limit"], selected: limit !== undefined ? 1 : 0 },
@@ -96,6 +110,21 @@ export async function orderCard(world: World, order: OrderPreview, input: { limi
     sections: [{ title: "COST", rows: cost }, decided, { title: "LIMITS AFTER THIS ORDER", rows: limits }],
     theses: world.views.theses("active").map((t) => ({ id: t.id, title: t.title })),
   }
+}
+
+/** Limits for a live order: the event share of the live account, the cash, and the signer's own caps. */
+function liveLimits(live: LiveCheck, pay: number, event: string, thesis: string | undefined): CardRow[] {
+  const day = live.spentToday + pay
+  return [
+    { label: "Event", value: `${pct(live.event.before)} to ${pct(live.event.after)}`, note: `of ${pct(live.event.limit)} · ${event}` },
+    { label: "Cash", value: live.cash === undefined ? "unknown" : `${usd(live.cash)} pUSD`, note: "on your Polymarket account" },
+    { label: "Signer cap", value: `${usd(pay)} of ${usd(live.caps.order)}`, note: "per order" },
+    { label: "Today", value: `${usd(day)} of ${usd(live.caps.day)}`, note: "the signer refuses more" },
+    { label: "Thesis", value: thesis ?? "none", action: "thesis" as const },
+    ...(live.event.after > live.event.limit ? [{ label: "Over a limit", value: `the event would be ${pct(live.event.after)} of your live account`, tone: "error" as const }] : []),
+    ...(live.cash !== undefined && pay > live.cash ? [{ label: "Not enough cash", value: `${usd(pay)} is more than your ${usd(live.cash)}`, tone: "error" as const }] : []),
+    ...(pay > live.caps.order || day > live.caps.day ? [{ label: "Signer will refuse", value: "above its cap", tone: "error" as const }] : []),
+  ]
 }
 
 /** The save-thesis card: what the thesis says, what it rests on, and the document to read before saving. */

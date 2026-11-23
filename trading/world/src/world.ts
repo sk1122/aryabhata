@@ -329,6 +329,11 @@ export class World {
     return positions
   }
 
+  /** USD the account holds to trade with, when its venue can say. */
+  async cash(account: Account) {
+    return this.venue(account.venue).cash?.(account)
+  }
+
   /** The account's last stored position snapshot, without fetching. */
   lastPositions(account: Account): Position[] {
     const synced = this.synced(account, "position")

@@ -18,6 +18,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { spawn } from "node:child_process"
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { type Chat, type HomeData, HomeBody } from "./pages/home"
+import { type LiveData, LiveSetupPage, liveReady } from "./pages/live"
 import { type HoldingsData, PortfolioPage, type RecordData } from "./pages/portfolio"
 import { type ThesisData, ThesisMarkets, ThesisPage } from "./pages/thesis"
 import { AccountFigure, type PanelActions, type Scope, TabsPanel, type Tab } from "./panel"
@@ -445,6 +446,13 @@ export default Plugin.define({
               palette: true as const,
               run: () => openPage("portfolio"),
             },
+            {
+              id: "aryabhata.live.open",
+              title: "Trade live",
+              group: "Markets",
+              palette: true as const,
+              run: () => openPage("live"),
+            },
           ],
         }))
         return null
@@ -544,7 +552,8 @@ export default Plugin.define({
     const [home, setHome] = context.storage.store<{ lastSeen: Record<string, number> }>("aryabhata.home", { initial: { lastSeen: {} } })
     /** Where a page was opened from, so "‹ back" returns there. */
     let previous: ReturnType<typeof context.ui.router.current> | undefined
-    const openPage = (name: "thesis" | "portfolio", data?: Record<string, string>) => {
+    const [liveState, setLiveState] = context.storage.store<{ done: boolean; account: "paper" | "live" }>("aryabhata.live", { initial: { done: false, account: "paper" } })
+    const openPage = (name: "thesis" | "portfolio" | "live", data?: Record<string, string>) => {
       const route = context.ui.router.current()
       if (route.type !== "plugin") previous = { ...route }
       context.ui.dialog.clear()
@@ -710,6 +719,10 @@ export default Plugin.define({
           () => (view() === "record" ? state.version + 1 : 0),
           (key) => (key ? (call(() => rpc.page({ page: "record" }, locationOf())) as Promise<RecordData>) : Promise.resolve(undefined)),
         )
+        const [live] = createResource(
+          () => (view() === "holdings" && liveState.account === "live" ? state.version + 1 : 0),
+          (key) => (key ? (call(() => rpc.page({ page: "live" }, locationOf())) as Promise<LiveData>) : Promise.resolve(undefined)),
+        )
         return (
           <PortfolioPage
             context={context}
@@ -719,9 +732,67 @@ export default Plugin.define({
             record={record.latest}
             back={back}
             cancelOrder={(id) => panelActions().cancelOrder(id)}
-            tradeLive={() => context.ui.toast.show({ title: "Trade live", message: "Live trading comes with the signer (phase 6).", variant: "info" })}
+            tradeLive={() => openPage("live")}
+            account={liveState.done ? liveState.account : "paper"}
+            onAccount={(account) => setLiveState((draft) => void (draft.account = account))}
+            live={live.latest}
+            liveDone={liveState.done}
+            cancelLive={(id) =>
+              void call(() => rpc.live({ action: "cancel", orderId: id }, locationOf())).then(
+                () => context.ui.toast.show({ title: "Live order", message: "Cancelled on Polymarket.", variant: "success" }),
+                (cause: unknown) => context.ui.toast.show({ title: "Live order", message: messageOf(cause), variant: "warning" }),
+              )
+            }
             wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
             width={dimensions().width}
+            panel={tabsPanel({ sessionIDs: studyChats() }, "home")}
+          />
+        )
+      },
+    })
+
+    context.ui.router.register({
+      name: "live",
+      render: () => {
+        const dimensions = terminal
+        // The signer starts in another terminal: ask again every two seconds while this page is open.
+        const [tick, setTick] = createSignal(0)
+        const timer = setInterval(() => setTick((n) => n + 1), 2000)
+        onCleanup(() => clearInterval(timer))
+        const [data, { refetch }] = createResource(
+          () => state.version + tick() + 1,
+          () => call(() => rpc.page({ page: "live" }, locationOf())) as Promise<LiveData>,
+        )
+        const finish = () => {
+          if (!liveReady(data.latest)) return
+          setLiveState((draft) => {
+            draft.done = true
+            draft.account = "live"
+          })
+          openPage("portfolio")
+        }
+        context.keymap.layer(() => ({
+          commands: [
+            { title: "Back", group: "Trade live", bind: "escape", run: back },
+            { title: "Finish setup", group: "Trade live", bind: "ctrl+f", run: finish },
+          ],
+        }))
+        return (
+          <LiveSetupPage
+            context={context}
+            data={data.latest}
+            setup={(address) =>
+              call(() => rpc.live({ action: "setup", address }, locationOf())).then(
+                () => void refetch(),
+                (cause: unknown) => {
+                  context.ui.toast.show({ title: "Live account", message: messageOf(cause), variant: "warning" })
+                  throw cause
+                },
+              )
+            }
+            finish={finish}
+            back={back}
+            wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
             panel={tabsPanel({ sessionIDs: studyChats() }, "home")}
           />
         )

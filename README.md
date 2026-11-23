@@ -15,7 +15,15 @@ Polymarket is the first venue.
 - **Right panel** with Markets, Theses, Routes, Evidence and Map for the current chat or the whole study.
 - **Find markets** searches all of Polymarket by event and adds markets to the chat.
 
-Live trading (a separate signer that holds your key) is in progress. The harness never reads, stores or sends a private key.
+## Live trading
+
+Live orders go through a separate signer that you run. Aryabhata never reads, stores or sends a private key.
+
+1. In Aryabhata, open `ctrl+p` → **Trade live** and enter your public Polymarket address (polymarket.com/settings). Your balance and positions show in Portfolio → Live.
+2. In another terminal, run `aryabhata signer` (in this repo: `bun run dev signer`) and type your key into it. It keeps the key in memory only and refuses any order above its caps ($50 an order, $200 a day by default; edit `~/.config/aryabhata/signer.json`).
+3. Every live order shows the same card as paper, headed ORDER, with Cancel selected. Nothing is placed until you choose **Place order**.
+
+`aryabhata signer --test` runs the signer with a throwaway key that signs locally and sends nothing to Polymarket.
 
 ## Run it
 

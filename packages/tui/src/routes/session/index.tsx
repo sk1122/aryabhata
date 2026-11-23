@@ -212,7 +212,9 @@ export function Session(props: {
       (sessionID) => data.session.permission.list(sessionID) ?? [],
     )
   })
-  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
+  // aryabhata: an order (paper or real money) always asks, even when other permissions are auto-accepted.
+  const alwaysAsks = (request: { action: string }) => request.action === "order"
+  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? permissions().filter(alwaysAsks) : permissions()))
   const forms = createMemo(() => {
     const global = data.session.form.list("global", location()) ?? []
     if (session()?.parentID) return global
@@ -274,7 +276,7 @@ export function Session(props: {
   createEffect(() => {
     if (local.permission.mode !== "autoaccept") return
     permissions().forEach((request) => {
-      if (autoApproved.has(request.id)) return
+      if (autoApproved.has(request.id) || alwaysAsks(request)) return
       autoApproved.add(request.id)
       void data.session.permission
         .reply({
@@ -2796,9 +2798,10 @@ function GenericTool(props: ToolProps) {
 export function genericToolSummary(tool: string, input: Record<string, unknown>) {
   // aryabhata: tools that ask the trader read as what they ask, not as their raw arguments.
   if (tool === "thesis_save") return `Save thesis “${String(input.title ?? "")}”`
-  if (tool === "paper_order") {
+  if (tool === "paper_order" || tool === "order") {
     const size = input.usd !== undefined ? `$${String(input.usd)}` : String(input.shares ?? "all")
-    return `Paper ${String(input.side ?? "order")} ${size} ${String(input.ticker ?? "")}`
+    const account = tool === "order" && input.account === "live" ? "Live" : "Paper"
+    return `${account} ${String(input.side ?? "order")} ${size} ${String(input.ticker ?? "")}`
   }
   const args = primitiveInputSummary(input).replace(/\s+/g, " ")
   return `${tool}${args ? ` ${args}` : ""}`

@@ -653,6 +653,16 @@ trader runs. The harness never reads, stores or sends a private key.
    `sign` to the signer, then post the signed order to the Polymarket CLOB with the venue adapter.
 3. The same limits apply to live orders, plus the signer's caps.
 
+As built: Polymarket now settles in pUSD (Protocol V2), so cash is the address's pUSD on Polygon, read
+from a public RPC. The signer uses the unified SDK `@polymarket/client`, which works out the wallet type
+itself. The signer also posts and cancels orders: both need Polymarket API credentials, which are
+secrets too, so they stay in the signer with the key. Its messages are `status`, `place` (sign and post),
+`cancel` and `orders`; it refuses approvals older than two minutes, and what it spent today survives a
+restart. `--test` makes a throwaway key and signs locally without contacting Polymarket. Polymarket
+takes limit orders only, so "at market" is a limit at the last book level the preview walks. Orders
+always ask, even in auto-accept mode. Setup lives at ctrl+p → Trade live (or Portfolio → Live);
+`ctrl+f` finishes it.
+
 ### End-to-end check
 
 Do this check after the phase is complete.

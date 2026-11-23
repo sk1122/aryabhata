@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, Show, Switch } from "solid-js"
 import { cents, dollars, Money, Muted, pad, round, Rule, shortDate } from "../panel"
 import { Clickable, clip } from "../widgets"
+import { LiveHoldings, type LiveData } from "./live"
 
 /**
  * Portfolio (screens 8b and 12): one page, two views. Holdings is the money: value, limits used, and one
@@ -24,6 +25,12 @@ export function PortfolioPage(props: {
   back: () => void
   cancelOrder: (id: number) => void
   tradeLive: () => void
+  account: "paper" | "live"
+  onAccount: (account: "paper" | "live") => void
+  live?: LiveData
+  /** Live setup was finished: the Live chip shows the account instead of opening setup. */
+  liveDone: boolean
+  cancelLive: (id: string) => void
   panel: JSX.Element
   wide: boolean
   width: number
@@ -57,13 +64,23 @@ export function PortfolioPage(props: {
             }
           >
             <box flexDirection="row" gap={1}>
-              <Chip theme={t()} label="Paper" on onClick={() => undefined} />
-              <Chip theme={t()} label="Live · not set up" on={false} onClick={props.tradeLive} />
+              <Chip theme={t()} label="Paper" on={props.account === "paper"} onClick={() => props.onAccount("paper")} />
+              <Chip
+                theme={t()}
+                label={props.liveDone ? "Live" : "Live · not set up"}
+                on={props.account === "live"}
+                onClick={() => (props.liveDone ? props.onAccount("live") : props.tradeLive())}
+              />
             </box>
           </Show>
         </box>
         <box height={1} />
         <Switch>
+          <Match when={props.view === "holdings" && props.account === "live"}>
+            <Show when={props.live} fallback={<Muted theme={t()} text="Reading your Polymarket account…" />}>
+              {(l) => <LiveHoldings theme={t()} data={l()} width={inner()} cancel={props.cancelLive} setup={props.tradeLive} />}
+            </Show>
+          </Match>
           <Match when={props.view === "holdings"}>
             <Show when={props.holdings} fallback={<Muted theme={t()} text="Loading…" />}>
               {(h) => <Holdings theme={t()} data={h()} width={inner()} filter={filter()} onFilter={setFilter} cancelOrder={props.cancelOrder} />}
@@ -75,7 +92,7 @@ export function PortfolioPage(props: {
             </Show>
           </Match>
         </Switch>
-        <Show when={props.view === "holdings"}>
+        <Show when={props.view === "holdings" && !props.liveDone}>
           <box flexDirection="row" gap={2} paddingTop={1} paddingBottom={1} flexShrink={0}>
             <Clickable theme={t()} onClick={props.tradeLive}>
               <text fg={t().text.base} bg={t().background.raised.high} wrapMode="none">

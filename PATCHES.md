@@ -110,6 +110,14 @@ Planned: the TUI crash screen still offers to file an issue on upstream opencode
 | `packages/tui/src/component/prompt/index.tsx` | `placeholders.hint`: a plain hint after "Ask anything…" instead of a quoted example; with no model set yet it reads "No model yet · /connect" | Home's prompt says where a new chat goes |
 | `packages/tui/src/routes/session/trade-card.tsx` (new), `permission.tsx` | An `order` or `thesis` permission whose metadata carries a `card` is drawn as that card: head, sections of rows, quoted rules, Markdown. Cancel / Not now come first and are selected; the thesis card adds Edit first, which opens `$VISUAL`/`$EDITOR` and replies with the edited file; tall cards grow to the screen and scroll with ↑↓; notes go under values below 80 columns; amber edge for orders, teal for theses | Screens 9, 10 and 16: a reflex Enter changes nothing, and the trader reads the full card before deciding |
 
+## New screens, phase 6 (live trading)
+
+| File | Change | Why |
+| --- | --- | --- |
+| `packages/cli/src/commands/commands.ts`, `src/index.ts`, `src/commands/handlers/signer.ts` (new), `package.json` | New command `aryabhata signer [--test]`: starts `@aryabhata/signer` as its own process (outside the CLI's preloads) and waits for it | The trader starts the signer and types the key into it; the key never enters the harness |
+| `packages/tui/src/routes/session/index.tsx` | Permissions with action `order` always ask, even in auto-accept mode; the `order` tool reads as "Live buy $5 TICKER" or "Paper …" | Real money must never be placed without the trader choosing Place |
+| `packages/tui/src/routes/session/permission.tsx`, `trade-card.tsx` | The card's `confirm` field names the Place button ("Place order" or "Place paper order") | Live and paper cards say which account they spend |
+
 ## Upstream tests adjusted
 
 | File | Change | Why |

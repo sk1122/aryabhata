@@ -15,6 +15,8 @@ export interface TradeCardRow {
 
 export interface TradeCardData {
   accent: "order" | "thesis"
+  /** The Place button's label. */
+  confirm?: string
   head: { label: string; note?: string; title: string; tag?: string; chips?: { options: string[]; selected: number } }
   sections: { title?: string; rows?: TradeCardRow[]; quote?: string; text?: string; markdown?: string; note?: string }[]
   /** The theses an order may count toward, for the thesis row's "change". */

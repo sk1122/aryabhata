@@ -541,6 +541,15 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
       ],
     }),
+    Spec.make("signer", {
+      description: "Start the signer that holds your trading key for live orders (aryabhata)",
+      params: {
+        test: Flag.Boolean("test").pipe(
+          Flag.withDescription("Use a throwaway key that signs and posts nothing"),
+          Flag.withDefault(false),
+        ),
+      },
+    }),
     Spec.make("reload", {
       description: "Reload configuration",
       globalFlags: ServerFlags,
