@@ -73,13 +73,13 @@ export interface Branch {
 export const ANGLES = {
   rules: "what exactly decides it, and the source it resolves on",
   state: "the current numbers, at the source that publishes them",
-  actors: "who decides or moves it, what they want and what binds them",
+  actors: "who decides or moves it, what they want and what binds them, and how the others answer",
   mechanism: "what causes it and how that passes through",
   precedent: "earlier cases, the base rate and how this one differs",
   calendar: "what is scheduled before it is settled",
   flows: "supply, demand, money and positioning",
   pricing: "what markets and options already imply",
-  knock_on: "what it moves next",
+  knock_on: "what it moves next, and what that makes the players do in turn",
   counter: "the best case against the view",
   reliability: "which sources or data could be wrong, late or planted",
 } as const

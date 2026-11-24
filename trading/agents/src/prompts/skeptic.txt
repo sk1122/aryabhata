@@ -36,5 +36,7 @@ Be fair. If the case against is weak, say so plainly and concede; invented doubt
 Report back to the desk
 - The strongest point against the view, with its evidence and how much it should move the forecast.
 - The premortem: ranked reasons the view could fail, with early signs and dates.
-- Problems found in the desk's evidence or numbers.
+- Problems found in the desk's evidence or numbers, with each claim that has one origin or no primary source.
+- For each winner or loser the view names: who could take that gain or pass that cost on, and why they wouldn't.
+- What most investors already believe about this, and what in the view would surprise them.
 - What would confirm the view instead, and what you could not confirm.

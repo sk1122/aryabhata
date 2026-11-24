@@ -38,6 +38,26 @@ describe("forecasts", () => {
   })
 })
 
+describe("evidence for a thesis still forming", () => {
+  test("is kept with its question, joins the forming thesis, and goes with it when saved", () => {
+    const { world, views } = setup()
+    const question = world.research.openBranch("chat", { title: "Where does the AI build-out lead?", kind: "question" })
+    const base = { direction: "for" as const, lr: 1.5, sourceKind: "note" as const, addedBy: "researcher", sessionID: "chat" }
+    const fact = views.addEvidence({ ...base, summary: "Alphabet bought back nothing", branchId: question.id, sourceRank: "primary" })
+    expect(fact.sourceRank).toBe("primary")
+    const other = views.addEvidence({ ...base, summary: "something else", branchId: question.id })
+    const draft = views.saveDraft({ sessionID: "chat", title: "Claims re-rank", statement: "s", markets: [], body: "b" })
+    views.linkDraftEvidence(draft.id, [fact.id, fact.id])
+    expect(views.evidence({ draftId: draft.id }).map((e) => e.id)).toEqual([fact.id])
+    const thesis = views.createThesis({ title: "Claims re-rank", statement: "s", markets: [] })
+    expect(views.evidence({ thesisId: thesis.id })).toEqual([])
+    views.settleDraft(draft.id, "saved", thesis.id)
+    expect(views.evidence({ thesisId: thesis.id }).map((e) => e.id)).toEqual([fact.id])
+    expect(views.evidence({ thesisId: thesis.id, sessionID: "elsewhere" })).toEqual([])
+    expect(other.id).not.toBe(fact.id)
+  })
+})
+
 describe("the desk's forecast history", () => {
   test("keeps why and how each number was worked out", async () => {
     const { world, views } = setup()

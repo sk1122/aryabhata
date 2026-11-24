@@ -274,7 +274,7 @@ export const evidence: Fn<EvidenceData> = {
   instrument: "none",
   tool: {
     name: "evidence_list",
-    description: "Evidence recorded for a thesis id or claim id (e.g. wet-january/c1): direction, strength, summary, source.",
+    description: "Evidence recorded for a thesis (saved or forming, by id or title) or a claim id (e.g. wet-january/c1): direction, strength, summary, source.",
   },
   async run({ args }, world) {
     const views = world.views
@@ -291,18 +291,20 @@ export const evidence: Fn<EvidenceData> = {
     if (!scope) throw new FnError("Use /evidence <thesis or claim>")
     if (scope.includes("/")) return list(views, { claimId: scope }, scope)
     const found = views.thesis(scope)
+    const draft = found ? undefined : views.drafts({}).find((d) => d.id === scope || d.title.toLowerCase() === scope.toLowerCase())
+    if (draft) return list(views, { draftId: draft.id }, draft.title)
     if (!found) throw new FnError(`No thesis or claim called “${scope}”`)
     return list(views, { thesisId: found.id }, found.title)
   },
 }
 
-function list(views: Parameters<Fn["run"]>[1]["views"], filter: { thesisId?: string; claimId?: string }, scope: string, notice?: string) {
+function list(views: Parameters<Fn["run"]>[1]["views"], filter: { thesisId?: string; claimId?: string; draftId?: string }, scope: string, notice?: string) {
   const items = views.evidence(filter)
   return {
     title: `Evidence · ${scope}`,
     notice: notice ?? `${items.length} evidence items for ${scope}`,
     text: items.length
-      ? `Evidence for ${scope}:\n${items.map((e) => `- [${e.direction}, ${e.strength}] ${e.summary}${e.sourceUrl ? ` (${e.sourceUrl})` : ""}, seen ${asOf(e.seenAt)} by ${e.addedBy}`).join("\n")}`
+      ? `Evidence for ${scope}:\n${items.map((e) => `- [${e.direction}, ${e.strength}${e.sourceRank ? `, ${e.sourceRank} source` : ""}] ${e.summary}${e.sourceUrl ? ` (${e.sourceUrl})` : ""}, seen ${asOf(e.seenAt)} by ${e.addedBy}`).join("\n")}`
       : `No evidence for ${scope} yet.`,
     data: {
       scope,

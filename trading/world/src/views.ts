@@ -112,6 +112,8 @@ export interface ThesisDraft {
   createdAt: Date
 }
 
+export type SourceRank = "primary" | "press" | "weak"
+
 export interface Evidence {
   id: number
   thesisId?: string
@@ -123,6 +125,8 @@ export interface Evidence {
   quote?: string
   sourceUrl?: string
   sourceKind: "web" | "post" | "script" | "note"
+  /** How close the source is to the fact: its owner, a reporting outlet, or something that repeats others. */
+  sourceRank?: SourceRank
   /** Likelihood ratio, how sure the report is accurate, whether it found nothing, whether it is the resolving event. */
   lr?: number
   pTrue?: number
@@ -471,6 +475,11 @@ export class Views {
       .map(toDraft)
   }
 
+  /** Ties evidence to a forming thesis. */
+  linkDraftEvidence(draftId: string, evidenceIds: number[]) {
+    for (const id of evidenceIds) this.db.query("insert or ignore into draft_evidence (draft_id, evidence_id) values (?, ?)").run(draftId, id)
+  }
+
   settleDraft(id: string, status: "saved" | "dismissed", thesisId?: string) {
     if (!this.drafts({}).some((d) => d.id === id)) throw new Error(`no draft ${id}`)
     this.db.query("update thesis_draft set status = ?, thesis_id = ? where id = ?").run(status, thesisId ?? null, id)
@@ -537,6 +546,7 @@ export class Views {
     quote?: string
     sourceUrl?: string
     sourceKind: Evidence["sourceKind"]
+    sourceRank?: SourceRank
     seenAt?: Date
     addedBy: string
     sessionID?: string
@@ -549,7 +559,8 @@ export class Views {
     if (claimId && !claim) throw new Error(`no claim ${claimId}`)
     const thesisId = input.thesisId ? this.require(input.thesisId).id : claim?.thesis_id
     const target = input.target ?? claim?.target ?? undefined
-    if (!thesisId && !target && input.linkId === undefined)
+    // A view still forming has no market or thesis yet: what is found bears on the question it was found for.
+    if (!thesisId && !target && input.linkId === undefined && input.branchId === undefined)
       throw new Error("evidence must bear on something: give a ticker, a thesis, a claim or a map link")
     if (input.sourceKind === "web") requireArticle(input.sourceUrl)
     if (input.lr !== undefined && !(input.lr >= 1)) throw new Error("a likelihood ratio is 1 or more; say the direction with for or against")
@@ -563,8 +574,8 @@ export class Views {
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at, session_id, branch_id, lr, p_true, kind, resolutive)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into evidence (thesis_id, claim_id, target, link_id, direction, strength, summary, quote, source_url, source_kind, seen_at, added_by, created_at, session_id, branch_id, lr, p_true, kind, resolutive, source_rank)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         thesisId ?? null,
@@ -586,23 +597,27 @@ export class Views {
         input.pTrue ?? null,
         input.kind ?? "evidence",
         input.resolutive ? 1 : 0,
+        input.sourceRank ?? null,
       )
     return this.evidence({}).find((e) => e.id === Number(result.lastInsertRowid))!
   }
 
-  evidence(filter: { thesisId?: string; claimId?: string; target?: string; linkId?: number; sessionID?: string; branchId?: number }): Evidence[] {
+  evidence(filter: { thesisId?: string; claimId?: string; target?: string; linkId?: number; sessionID?: string; branchId?: number; draftId?: string }): Evidence[] {
     const clauses = [
       filter.linkId !== undefined ? ["link_id = ?", String(filter.linkId)] : undefined,
       filter.branchId !== undefined ? ["branch_id = ?", String(filter.branchId)] : undefined,
       filter.sessionID ? ["session_id = ?", filter.sessionID] : undefined,
-      filter.thesisId ? ["thesis_id = ?", filter.thesisId] : undefined,
+      filter.thesisId
+        ? ["thesis_id = ? or id in (select e.evidence_id from draft_evidence e join thesis_draft d on d.id = e.draft_id where d.thesis_id = ?)", filter.thesisId, filter.thesisId]
+        : undefined,
+      filter.draftId ? ["id in (select evidence_id from draft_evidence where draft_id = ?)", filter.draftId] : undefined,
       filter.claimId ? ["claim_id = ?", filter.claimId] : undefined,
       filter.target ? ["target = ?", filter.target] : undefined,
-    ].filter((c): c is [string, string] => Boolean(c))
-    const where = clauses.length ? `where ${clauses.map((c) => c[0]).join(" and ")}` : ""
+    ].filter((c): c is string[] => Boolean(c))
+    const where = clauses.length ? `where ${clauses.map((c) => `(${c[0]})`).join(" and ")}` : ""
     return this.db
       .query<EvidenceRow, string[]>(`select * from evidence ${where} order by seen_at desc, id desc`)
-      .all(...clauses.map((c) => c[1]))
+      .all(...clauses.flatMap((c) => c.slice(1)))
       .map(toEvidence)
   }
 
@@ -1045,6 +1060,7 @@ interface EvidenceRow {
   quote: string | null
   source_url: string | null
   source_kind: string
+  source_rank: string | null
   link_id: number | null
   session_id: string | null
   branch_id: number | null
@@ -1138,6 +1154,7 @@ function toEvidence(row: EvidenceRow): Evidence {
     quote: row.quote ?? undefined,
     sourceUrl: row.source_url ?? undefined,
     sourceKind: row.source_kind as Evidence["sourceKind"],
+    sourceRank: row.source_rank === "primary" || row.source_rank === "press" || row.source_rank === "weak" ? row.source_rank : undefined,
     lr: row.lr ?? undefined,
     pTrue: row.p_true ?? undefined,
     kind: row.kind === "not_found" ? "not_found" : "evidence",

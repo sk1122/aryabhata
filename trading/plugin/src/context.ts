@@ -83,7 +83,7 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
     reported !== undefined &&
       researching.length === 0 &&
       (lastOut(world, sessionID, /^\s*<subagent [^>]*/.exec(latest)![0]) ??
-      "That was the last agent out. Now answer the trader's last message, across every agent's report since it (read explore_read), not just this last one. Settle disagreements between the agents first, then record forecasts that changed. If that message asked a question, write the synthesis: one research note after Deep research, otherwise the shape the question calls for. If it challenged an answer you gave, write no note: say whether the answer stands or what changes, and only that."),
+      "That was the last agent out. Now answer the trader's last message, across every agent's report since it (read explore_read), not just this last one. Settle disagreements between the agents first, then record forecasts that changed. If that message asked a question, write the synthesis. If it challenged an answer you gave, don't write it out again: say whether the answer stands or what changes, and only that."),
     tree.length &&
       `This chat's exploration: ${count(tree, "explored")} explored, ${count(tree, "open")} open, ${count(tree, "ruled_out")} ruled out${
         tree.some((b) => b.stale) ? `, ${tree.filter((b) => b.stale).length} stale (their market moved)` : ""
@@ -132,7 +132,7 @@ function lastOut(world: World, sessionID: string, report: string) {
   const { untouched, sent } = world.research.progress(sessionID, question.id)
   const state = `${sent} agents sent so far, ${untouched.length} ways not gone down`
   if (world.research.isPlanner(/sessionID="([^"]+)"/.exec(report)![1]!))
-    return `The planner reported (${state}). If it named a wave, launch exactly those briefs now, then say in one line what is out. If it said done, settle the question with explore_settle, record the analyst's central number as it stands, then answer the trader's last message across every agent's report (read explore_read), as one research note with everything it left under "Not explored". If that message challenged an answer, write no note: say whether it stands or what changes.`
+    return `The planner reported (${state}). If it named a wave, launch exactly those briefs now, then say in one line what is out. If it said done, settle the question with explore_settle, record the analyst's central number as it stands, then answer the trader's last message across every agent's report (read explore_read), with what it left unexplored. If that message challenged an answer, say only whether it stands or what changes.`
   return `That was the last agent of this wave (${state}). File what came in if it isn't filed, and send the supervisor any contradiction. Then, if the trader's last message asked a question, launch the planner and stop: write no answer until it says done. If it challenged an answer you gave, skip the planner: say whether the answer stands or what changes, and only that.`
 }
 

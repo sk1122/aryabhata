@@ -75,6 +75,83 @@ describe("free financial data", () => {
     expect(table.rows.at(-1)![1]).toBe("4")
   })
 
+  test("a Kalshi series is found with a year in the words, and its dearest markets are never cut off", async () => {
+    const series = await read({ kind: "kalshi", query: "TIME Person of the Year 2026" }, { series: [{ ticker: "KXTIME", title: "TIME’s Person of the Year", category: "Culture" }] }).table
+    expect(series.rows[0]![0]).toBe("KXTIME")
+    const markets = Array.from({ length: 70 }, (_, i) => ({ ticker: `KXTIME-26-${i}`, title: "Q", yes_bid_dollars: String((70 - i) / 100) }))
+    const table = await read({ kind: "kalshi", query: "KXTIME" }, { markets }).table
+    expect(dataText(table)).toContain("KXTIME-26-0 |")
+    expect(dataText(table)).not.toContain("KXTIME-26-69 |")
+  })
+
+  test("the calendar gives decisions and releases in order, in UTC, and says what it could not read or is not set", async () => {
+    const meetings = (year: number, ...rows: [string, string][]) => `${year} FOMC Meetings ${rows.map(([m, d]) => `<div class="fomc-meeting__month x"><strong>${m}</strong></div><div class="fomc-meeting__date y">${d}</div>`).join("")}`
+    const fetch = async (url: string) => {
+      if (url.includes("federalreserve")) return new Response(`<!DOCTYPE html>${meetings(2026, ["December", "8-9*"], ["August", "22 (notation vote)"])}${meetings(2027, ["Jan/Feb", "31-1"])}`)
+      if (url.includes("bea.gov")) return new Response("down", { status: 500 })
+      return new Response(url.includes("y=2026") ? "<!DOCTYPE html><span>Thursday December 10, 2026</span> </td><td> 7:30 am </td>" : "<!DOCTYPE html>")
+    }
+    const table = await readData({ kind: "calendar", query: "fed cpi pce", days: 90 }, { fetch, now })
+    expect(table.rows.map((r) => [r[0], r[2]])).toEqual([
+      ["2026-12-09T19:00Z", "Fed rate decision, with projections (dots)"],
+      ["2026-12-10T13:30Z", "Consumer price index (CPI)"],
+      ["2027-02-01T19:00Z", "Fed rate decision"],
+    ])
+    expect(table.notes.join()).toContain("CPI): none listed after 2026-12-10")
+    expect(table.notes.join()).toContain("apps.bea.gov answered 500")
+    await expect(readData({ kind: "calendar", query: "super bowl" }, { fetch, now })).rejects.toThrow("any of fed")
+  })
+
+  describe("company accounts by plain name", () => {
+    const fact = (start: string | undefined, end: string, val: number, filed: string) => ({ start, end, val, form: "10-Q", filed })
+    const read = (item: string, gaap: Record<string, unknown>, asOf?: Date) =>
+      readData(
+        { kind: "accounts", query: "ORCL", item, asOf },
+        {
+          now,
+          fetch: async (url) =>
+            Response.json(
+              url.includes("efts")
+                ? { hits: { hits: [{ _id: "1341439", _source: { entity: "ORACLE CORP (ORCL)", tickers: "ORCL" } }] } }
+                : url.includes("companyfacts")
+                  ? { facts: { "us-gaap": gaap } }
+                  : { filings: { recent: { filingDate: [], acceptanceDateTime: [], reportDate: [], form: [], items: [], accessionNumber: [], primaryDocument: [] } } },
+            ),
+        },
+      )
+    const tag = (...facts: unknown[]) => ({ label: "x", units: { USD: facts } })
+
+    test("finds the tag this company uses, not one it left behind or gives only once a year", async () => {
+      const table = await read("revenue", {
+        Revenues: tag(fact("2025-06-01", "2026-05-31", 67, "2026-06-22")),
+        RevenueFromContractWithCustomerExcludingAssessedTax: tag(fact("2026-06-01", "2026-08-31", 18, "2026-09-11")),
+      })
+      expect(table.title).toContain("reported as RevenueFromContractWithCustomerExcludingAssessedTax")
+      expect(table.notes.join()).toContain("also reports Revenues")
+      expect((await read("debt", { LongTermNotesAndLoans: tag(fact(undefined, "2026-08-31", 117, "2026-09-11")) })).rows).toEqual([[null, "2026-08-31", 117, null, "10-Q", "2026-09-11"]])
+    })
+
+    test("works out a quarter from the year to date, and keeps the last restatement", async () => {
+      const table = await read("capex", {
+        PaymentsToAcquireProductiveAssets: tag(fact("2026-01-01", "2026-03-31", 40, "2026-04-30"), fact("2026-01-01", "2026-06-30", 90, "2026-07-30"), fact("2026-01-01", "2026-06-30", 98, "2026-10-30"), fact("2026-01-01", "2026-09-30", 175, "2026-10-30")),
+      })
+      expect(table.rows.map((r) => [r[1], r[2], r[3]])).toEqual([
+        ["2026-03-31", 40, 40],
+        ["2026-06-30", 98, 58],
+        ["2026-09-30", 175, 77],
+      ])
+    })
+
+    test("as of a past date sees only what had been filed", async () => {
+      const gaap = { Assets: tag(fact(undefined, "2026-06-30", 1, "2026-07-30"), fact(undefined, "2026-06-30", 2, "2026-10-30")) }
+      expect((await read("assets", gaap, new Date("2026-09-01"))).rows[0]![2]).toBe(1)
+    })
+
+    test("says what it does report when the name finds nothing", async () => {
+      await expect(read("leases", { OperatingLeaseLiabilityNoncurrent: tag(fact(undefined, "2026-08-31", 1, "2026-09-11")), LeaseCost: tag(fact(undefined, "2026-08-31", 1, "2026-09-11")) })).rejects.toThrow("OperatingLeaseLiabilityNoncurrent, LeaseCost")
+    })
+  })
+
   test("a query can't leave its place in the request", async () => {
     const { asked, table } = read({ kind: "positioning", query: "GOLD' OR '1'='1" }, [])
     await expect(table).rejects.toThrow("returned nothing")

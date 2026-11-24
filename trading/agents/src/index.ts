@@ -69,7 +69,7 @@ const GRAPH_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "ex
 const DATA_TOOLS = ["data_read"] as const
 
 /** Sums done in code: fees and payoffs, the odds of touching a price, and whether a set of odds holds together. */
-const CALCULATORS = ["trade_math", "touch_math", "odds_check"] as const
+const CALCULATORS = ["calc", "trade_math", "touch_math", "odds_check"] as const
 
 /** The desk's own outputs, labelled as AI: its forecast, and theses it sees forming. Only the desk records them. */
 export const DESK_TOOLS = ["desk_forecast", "thesis_draft"] as const
@@ -148,6 +148,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("webfetch"),
       allow("websearch"),
       allow("read"),
+      allow("calc"),
       allow("market_search"),
       allow("market_details"),
       allow("market_event"),

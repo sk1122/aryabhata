@@ -452,6 +452,13 @@ create table if not exists belief (
   computed_at integer not null
 );
 
+-- Evidence a forming thesis rests on. It becomes the thesis's when the draft is saved.
+create table if not exists draft_evidence (
+  draft_id text not null,
+  evidence_id integer not null,
+  primary key (draft_id, evidence_id)
+);
+
 -- What each agent reported to the desk, under the route it went down, for the planner and later agents to read.
 create table if not exists branch_report (
   branch_id integer not null,

@@ -206,6 +206,7 @@ describe("aryabhata market tools and commands", () => {
       const analyst = yield* agent("analyst")
       const names = registered.tools.map((tool) => tool.name).sort()
       expect(names).toEqual([
+        "calc",
         "data_read",
         "desk_forecast",
         "evidence_add",
@@ -249,6 +250,7 @@ describe("aryabhata market tools and commands", () => {
       for (const name of names.filter((name) => name !== "order")) expect(effect(desk, name)).toBe("allow")
       expect(effect(researcher, "market_search")).toBe("allow")
       expect(effect(researcher, "data_read")).toBe("allow")
+      expect(effect(researcher, "calc")).toBe("allow")
       expect(effect(analyst, "data_read")).toBe("allow")
       expect(effect(researcher, "evidence_add")).toBe("allow")
       expect(effect(desk, "thesis")).toBe("ask")

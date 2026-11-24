@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { dataCsv, dataText, DATA_KINDS, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, type Result, runCommand, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
+import { dataCsv, dataText, DATA_KINDS, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, type Result, runCommand, sums, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
 import { cancelOrder, openOrders, placeOrder, reconnect, walletStatus } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { ANGLES, takerFee, type Angle, type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
@@ -471,7 +471,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         "evidence_add",
         [
           "Record one dated, sourced fact about the world that changes how likely something is. Attach it to a market ticker (relative to its Yes),",
-          "a driver ('Hot October PCE'), a map link id, a thesis or a claim. Market prices, spreads and model outputs are not evidence: put those in a note.",
+          "a driver ('Hot October PCE'), a map link id, a thesis (saved or forming) or a claim; with none of these it is kept with the question it was found for. Market prices, spreads and model outputs are not evidence: put those in a note.",
           "likelihood: how many times more likely you would be to see this report if the direction you give is true than if it is not",
           "(1.2x barely diagnostic, 2x clear, 3x strong, 5x+ near-decisive; most news is 1.2x-2x). sure: how likely the report itself is accurate",
           "(0.95 primary or official, 0.85 reputable outlet, 0.65 single unconfirmed source). A web source is the article's own address; never invent one.",
@@ -491,6 +491,13 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           summary: Schema.String,
           quote: Schema.optional(Schema.String),
           url: Schema.optional(Schema.String),
+          source: Schema.optional(
+            Schema.NullOr(
+              Schema.Literals(["primary", "press", "weak"]).annotate({
+                description: "primary: whoever owns the fact (a filing, an agency, the company, the data itself). press: an outlet that reported it first-hand. weak: aggregators, AI-written pages, recaps, forums, anything repeating others. Early news is often weak and still worth filing",
+              }),
+            ),
+          ),
           published: Schema.optional(Schema.String.annotate({ description: "When the source was published, ISO date" })),
           script: Schema.optional(Schema.String.annotate({ description: "Path of the analysis script that produced this result" })),
         }),
@@ -498,10 +505,14 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           if (input.link != null && !world.research.linkById(input.link)) throw new Error(`no map link ${input.link}`)
           if (input.direction !== "context" && !input.likelihood) throw new Error("give a likelihood: how much more likely this report is if it is true")
           const seen = input.published ? new Date(input.published) : undefined
+          const chat = world.research.chatOf(context.sessionID)
+          const named = input.thesis?.trim().toLowerCase()
+          const thesis = named ? world.views.thesis(named) : undefined
+          const draft = named && !thesis ? world.views.drafts({ sessionID: chat, status: "open" }).find((d) => [d.id, d.title.toLowerCase(), slugify(d.title)].includes(named)) : undefined
           const evidence = world.views.addEvidence({
             // Models put the claim itself here in words; the fact is still worth keeping where it bears.
             claimId: input.claim && !/\s/.test(input.claim.trim()) ? input.claim : undefined,
-            thesisId: input.thesis ?? undefined,
+            thesisId: thesis?.id,
             target: placeOf(input),
             linkId: input.link ?? undefined,
             direction: input.direction,
@@ -513,14 +524,16 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             quote: input.quote,
             sourceUrl: input.url ?? input.script,
             sourceKind: input.script ? "script" : input.url ? "web" : "note",
+            sourceRank: input.source ?? undefined,
             seenAt: seen && !Number.isNaN(seen.getTime()) ? seen : undefined,
             addedBy: context.agent,
             // Filed in this chat; when a subagent exploring a route files it, it belongs to that route
             // and to the chat the route is in.
-            sessionID: world.research.chatOf(context.sessionID),
-            branchId: routeOfSession(context.sessionID)?.id,
+            sessionID: chat,
+            branchId: routeOfSession(context.sessionID)?.id ?? world.research.question(chat)?.id,
           })
-          return `Saved #${evidence.id}.`
+          if (draft) world.views.linkDraftEvidence(draft.id, [evidence.id])
+          return `Saved #${evidence.id}.${named && !thesis && !draft ? ` There is no thesis "${input.thesis}" yet; it is kept with the question and joins the thesis drafted from it.` : ""}`
         },
         "evidence",
       )
@@ -566,8 +579,9 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           "price: query is a Yahoo symbol: AAPL, RELIANCE.NS, ^GSPC, EURUSD=X, BTC-USD, GC=F, or one futures contract such as CLF27.NYM. symbol: finds one by name.",
           "macro: a FRED id: PCEPILFE core PCE, CPIAUCSL, CPILFESL, UNRATE, PAYEMS, ICSA, GDPC1, FEDFUNDS, DGS2, DGS10, T10YIE, DCOILWTICO, DCOILBRENTEU, DTWEXBGS, BAMLH0A0HYM2 and any other.",
           "implied_vol: VIX, OVX (oil), GVZ (gold), VXN, BTC, ETH. positioning: futures, by contract name or CFTC code. filings: SEC, by US ticker; item is a form such as 8-K.",
-          "accounts: reported company figures, by US ticker; item is the XBRL tag (NetIncomeLoss, EarningsPerShareDiluted, Revenues, or RevenueFromContractWithCustomerExcludingAssessedTax).",
+          "accounts: what a US-listed company reported, by ticker; item is a plain name (revenue, net_income, eps, capex, operating_cash_flow, depreciation, debt, debt_current, cash, interest, buybacks, stock_issued, debt_issued, backlog, leases and others) or an XBRL tag. It gives each quarter",
           "nowcast: the Cleveland Fed's inflation estimate for a month (2026-10); item cpi, core_cpi, pce, core_pce. world: 'IN FP.CPI.TOTL.ZG' (World Bank). kalshi: a series ticker or words.",
+          "calendar: when the Fed decides and US data comes out; query 'all' or any of fed, cpi, jobs, pce, gdp, ppi, retail, jolts. Use it for any such date, never memory or the press.",
         ].join(" "),
         Schema.Struct({
           kind: Schema.Literals(DATA_KINDS),
@@ -587,6 +601,24 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           const file = path.join(global.data, "data", `${slugify(`${input.kind}-${input.query}`)}-${createHash("sha256").update(body).digest("hex").slice(0, 8)}.csv`)
           await Bun.write(file, body)
           return dataText(table, file)
+        },
+      )
+      write(
+        "calc",
+        "Plain sums, exactly: differences, ratios, growth, totals, averages, spreads (7% - 4.65%). Give each a name and a later one can use it. + - * / ^ %, brackets, sqrt ln exp abs min max sum mean. Not for fees or payoffs (trade_math), touching a price (touch_math), or anything over a data series (the analyst).",
+        Schema.Struct({
+          sums: Schema.Array(
+            Schema.Struct({
+              name: Schema.String.annotate({ description: "A short name with no spaces, such as spread" }),
+              expression: Schema.String.annotate({ description: "Figures as you read them: 117.7 / 85.3 - 1" }),
+            }),
+          ),
+        }),
+        (input) => {
+          if (!input.sums.length) throw new Error("give at least one sum")
+          return sums(input.sums)
+            .map((s) => `${s.name} = ${s.expression} = ${Number(s.value.toPrecision(12))}`)
+            .join("\n")
         },
       )
       write(
@@ -943,6 +975,22 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         },
         "markets",
       )
+      /** A view rests on everything found for its question, so a thesis, drafted or saved, takes it along. */
+      const attachEvidence = (draftId: string, chat: string) => {
+        const tree = new Map(world.research.tree(chat).map((b) => [b.id, b]))
+        const root = (id?: number): number | undefined => {
+          const parent = id === undefined ? undefined : tree.get(id)?.parentId
+          return parent === undefined ? id : root(parent)
+        }
+        const question = root(world.research.question(chat)?.id)
+        if (question === undefined) return ""
+        const found = world.views.evidence({ sessionID: chat }).filter((e) => !e.thesisId && e.kind !== "not_found" && e.branchId !== undefined && root(e.branchId) === question)
+        world.views.linkDraftEvidence(draftId, found.map((e) => e.id))
+        if (!found.length) return ""
+        const ranks = (["primary", "press", "weak"] as const).map((rank) => `${found.filter((e) => e.sourceRank === rank).length} ${rank}`)
+        const unranked = found.filter((e) => !e.sourceRank).length
+        return `, with ${found.length} pieces of evidence from this question (${ranks.join(", ")}${unranked ? `, ${unranked} unlabelled` : ""}). What it rests on needs a primary source, or say it is unverified`
+      }
       write(
         "thesis_draft",
         "Note a thesis that is taking shape in this chat, without asking the trader. It shows as 'forming' in their Theses tab, where they can save it. Include the Markdown document (## Why, ## The case, ## What would change my mind).",
@@ -957,7 +1005,8 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         (input, context) => {
           const markets = (input.markets ?? []).flatMap((t) => world.storedTicker(world.views.target(t) ?? "")?.eventId ?? [])
           const draft = world.views.saveDraft({ sessionID: world.research.chatOf(context.sessionID), title: input.title, statement: input.statement, kill: input.kill, horizon: input.horizon, markets, body: input.body })
-          return `Noted "${draft.title}" as forming.`
+          const found = attachEvidence(draft.id, world.research.chatOf(context.sessionID))
+          return `Noted "${draft.title}" as forming${found}.`
         },
         "theses",
       )
@@ -1077,7 +1126,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           horizon: Schema.optional(Schema.String),
           kill: Schema.optional(Schema.String.annotate({ description: "What would prove the thesis wrong" })),
           markets: Schema.optional(Schema.Array(Ticker)),
-          claims: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, ticker: Schema.optional(Ticker) }))),
+          claims: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, ticker: Schema.optional(Schema.NullOr(Ticker)) }))),
           links: Schema.optional(Schema.Array(Id)),
           body: Schema.optional(Schema.String.annotate({ description: "The thesis document, Markdown (## Why, ## The case, ## What would change my mind)" })),
         }),
@@ -1102,6 +1151,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
                 markets: markets.flatMap((m) => world.storedTicker(m)?.eventId ?? []),
                 body: input.body ?? "",
               })
+            const found = attachEvidence(draft.id, world.research.chatOf(context.sessionID))
             const decision = yield* ctx.permission
               .assert({
               sessionID: context.sessionID,
@@ -1160,7 +1210,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
                 for (const c of input.claims ?? [])
                   world.views.addClaim(thesis.id, { text: c.text, target: c.ticker ? world.views.target(c.ticker) : undefined })
                 world.research.accept(links.map((l) => l.id))
-                return { content: `The trader ${existing ? "updated" : "saved"} the thesis "${thesis.title}" (${thesis.id})${decision ? " after editing it" : ""}.` }
+                return { content: `The trader ${existing ? "updated" : "saved"} the thesis "${thesis.title}" (${thesis.id})${decision ? " after editing it" : ""}${found}.` }
               },
               catch: fail,
             }).pipe(Effect.tap(() => changed({ sessionID: context.sessionID, kind: "theses" })))

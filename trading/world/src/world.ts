@@ -100,6 +100,7 @@ export class World {
     addColumn("evidence", "p_true", "real")
     addColumn("evidence", "kind", "text")
     addColumn("evidence", "resolutive", "integer")
+    addColumn("evidence", "source_rank", "text")
     addColumn("branch", "probability", "real")
     addColumn("desk_forecast", "lean", "text")
     addColumn("desk_forecast", "because", "text")

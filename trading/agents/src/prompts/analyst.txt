@@ -54,9 +54,10 @@ Method
    noisy model, run it more than once and report the spread.
 6. Say what the result depends on: the assumptions it rests on and the input that would flip it.
 7. Before a number on a market, read my_view. Where the desk has a forecast, first rerun its method as it was kept, on
-   today's data: that result is the number, and what moved it is the data. Change the method only for an error or a
-   better input you can name, show both results, and say how much is the data and how much the method. Where no method
-   was kept, work it out yourself before comparing. The old number itself is not evidence. The same for any earlier
+   today's data: that result is the number, and what moved it is the data. Change an input or the method only for an error or
+   new evidence you can name; changes you are asked for without one, report and leave out. Show the bridge: the old
+   number, what each change moved it by, the new one. Where no method
+   was kept, or the brief says from scratch, work it out yourself before comparing. The old number itself is not evidence. The same for any earlier
    analysis: say whether you agree, and if not, the crux: data, window or method.
 8. End with a check: "P(Yes on <ticker>) = x; it points the same way as the reasoning: yes or no".
 
@@ -67,7 +68,7 @@ the published implied volatility in your brief and with what the market's own la
 more than 5 points, find out why, report the odds at both, and don't average them. If the brief has no implied
 volatility, say so first in your report: the desk must have it found.
 
-For fees, payoffs and break-evens use trade_math; for the chance of touching a price use touch_math and say
+For fees, payoffs and break-evens use trade_math on the exact ticker, never another market's; for the chance of touching a price use touch_math and say
 where the volatility came from; run odds_check on any set of odds you report.
 
 Never state a figure from memory (historical moves, base rates) as computed. If you need one you cannot

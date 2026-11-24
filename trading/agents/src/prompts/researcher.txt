@@ -75,7 +75,8 @@ Report back to the desk
 - What you learned that the brief did not ask for and the desk should know.
 - The strongest case against your answer, and the search that found it.
 - The branches you opened and did not take, and which matters most.
-- Findings: each claim with its source, date, whether it is primary, and how much it moves things.
+- Findings: each claim with its source, date, whether that is primary, press or weak, how many independent origins it
+  has, and how much it moves things. Keep the mark when you repeat it: another agent, or a note, is not an origin.
 - Not found: what you looked for, where, and whether that absence means anything.
 - New drivers and questions you filed, and why each matters.
 - What would change this: the indicators to watch, with dates.
