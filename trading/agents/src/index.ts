@@ -2,8 +2,10 @@ import os from "os"
 import path from "path"
 import analystTemplate from "./prompts/analyst.txt" with { type: "text" }
 import desk from "./prompts/desk.txt" with { type: "text" }
+import planner from "./prompts/planner.txt" with { type: "text" }
 import researcher from "./prompts/researcher.txt" with { type: "text" }
 import skeptic from "./prompts/skeptic.txt" with { type: "text" }
+import supervisor from "./prompts/supervisor.txt" with { type: "text" }
 
 export type Effect = "allow" | "ask" | "deny"
 export interface Rule {
@@ -35,6 +37,8 @@ export const ANALYSIS_DIR = path.resolve(import.meta.dir, "..", "..", "analysis"
 export const SCRIPTS_DIR = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "aryabhata", "scripts")
 /** Where the analyst saves charts, beside the scripts that draw them. */
 export const CHARTS_DIR = path.join(path.dirname(SCRIPTS_DIR), "charts")
+/** Where data_read keeps whole tables, for the analyst to load. */
+export const DATA_DIR = path.join(path.dirname(SCRIPTS_DIR), "data")
 const analyst = analystTemplate
   .replaceAll("{{ANALYSIS_DIR}}", ANALYSIS_DIR)
   .replaceAll("{{SCRIPTS_DIR}}", SCRIPTS_DIR)
@@ -42,22 +46,30 @@ const analyst = analystTemplate
 
 /** Large tool results are saved under the data folder; agents may read them back. */
 export const TOOL_OUTPUT = "*/aryabhata/tool-output/*"
-const toolOutput = [allow("external_directory", TOOL_OUTPUT), allow("read", TOOL_OUTPUT)]
+/** Tables data_read saved; any agent may be handed one. */
+const DATA_FILES = "*/aryabhata/data/*"
+const toolOutput = [TOOL_OUTPUT, DATA_FILES].flatMap((files) => [allow("external_directory", files), allow("read", files)])
 
 /** Market tools registered by the trading plugin; read-only, served from the world store. */
 export const MARKET_TOOLS = ["market_search", "market_details", "market_event", "market_chart", "market_book", "priced_in", "portfolio"] as const
 
 /** Reading the trader's views, the causal map and this chat's exploration. Open to every agent. */
-export const VIEW_READ_TOOLS = ["my_view", "thesis_get", "evidence_list", "track_record", "map_read", "explore_read"] as const
+export const VIEW_READ_TOOLS = ["my_view", "thesis_get", "evidence_list", "track_record", "map_read", "explore_read", "explore_tried", "explore_reports"] as const
 
 /** The desk's bookkeeping: notes, evidence, map links and explorations. Never the trader's forecasts. */
-export const BOOKKEEPING_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "map_retire", "explore_open", "explore_settle", "explore_if"] as const
+export const BOOKKEEPING_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "map_retire", "explore_open", "explore_settle", "explore_cover", "explore_if"] as const
 
 /**
  * What every sub-agent files as it works, so the map and the routes grow from what it finds:
  * evidence, searches that found nothing, new links and drivers, and new questions as routes.
  */
-const GRAPH_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "explore_open", "explore_settle", "explore_if"] as const
+const GRAPH_TOOLS = ["evidence_add", "not_found", "market_note", "map_link", "explore_open", "explore_settle", "explore_cover", "explore_if"] as const
+
+/** Free public data: prices, economic series, volatility, positioning, filings, accounts. Read-only. */
+const DATA_TOOLS = ["data_read"] as const
+
+/** Sums done in code: fees and payoffs, the odds of touching a price, and whether a set of odds holds together. */
+const CALCULATORS = ["trade_math", "touch_math", "odds_check"] as const
 
 /** The desk's own outputs, labelled as AI: its forecast, and theses it sees forming. Only the desk records them. */
 export const DESK_TOOLS = ["desk_forecast", "thesis_draft"] as const
@@ -89,10 +101,14 @@ export const AGENTS: readonly AgentDef[] = [
       allow("webfetch"),
       allow("websearch"),
       allow("todowrite"),
+      allow("subagent", "planner"),
       allow("subagent", "researcher"),
       allow("subagent", "analyst"),
       allow("subagent", "skeptic"),
+      allow("subagent", "supervisor"),
+      ...CALCULATORS.map((tool) => allow(tool)),
       ...MARKET_TOOLS.map((tool) => allow(tool)),
+      ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...BOOKKEEPING_TOOLS.map((tool) => allow(tool)),
       ...DESK_TOOLS.map((tool) => allow(tool)),
@@ -110,6 +126,17 @@ export const AGENTS: readonly AgentDef[] = [
     ],
   },
   {
+    id: "planner",
+    name: "Planner",
+    description:
+      "Decides where the research goes next, before the first wave and after each one: reads the list and every report, adds the routes they open, and returns up to four briefs, or done with what is unexplored. Give it the trader's question word for word and any agents the trader added to the limit; nothing about the answer. Cannot search or run code.",
+    mode: "subagent",
+    color: "#8fae6a",
+    system: planner,
+    // It sees the list and what each agent reported, never the chat or the desk's view, so it has no answer to defend.
+    allow: [allow("explore_read"), allow("explore_tried"), allow("explore_reports"), allow("explore_open")],
+  },
+  {
     id: "researcher",
     name: "Researcher",
     description:
@@ -125,6 +152,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_details"),
       allow("market_event"),
       allow("priced_in"),
+      ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),
       ...toolOutput,
@@ -145,8 +173,30 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_search"),
       allow("market_details"),
       allow("market_event"),
+      ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),
+      ...CALCULATORS.map((tool) => allow(tool)),
+      ...toolOutput,
+    ],
+  },
+  {
+    id: "supervisor",
+    name: "Supervisor",
+    description:
+      "Settles a disagreement by searching for the fact that decides it: two agents, the desk and the trader, or a new report and an earlier note. Give it the question and each answer without saying which you favour. Cannot run code.",
+    mode: "subagent",
+    color: "#6f9bd1",
+    system: supervisor,
+    allow: [
+      allow("webfetch"),
+      allow("websearch"),
+      allow("read"),
+      ...MARKET_TOOLS.filter((tool) => tool !== "portfolio").map((tool) => allow(tool)),
+      ...DATA_TOOLS.map((tool) => allow(tool)),
+      ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
+      ...GRAPH_TOOLS.map((tool) => allow(tool)),
+      ...CALCULATORS.map((tool) => allow(tool)),
       ...toolOutput,
     ],
   },
@@ -154,7 +204,7 @@ export const AGENTS: readonly AgentDef[] = [
     id: "analyst",
     name: "Analyst",
     description:
-      "Answers quantitative questions about markets by writing and running Python against live prices and the trader's data: base rates, price moves, backtests, position maths. Cannot browse the web.",
+      "Answers quantitative questions about markets by writing and running Python against live prices and the trader's data: base rates, price moves, backtests, position maths, and the prices, economic data, filings and accounts of companies and other assets. Cannot browse the web.",
     mode: "subagent",
     color: "#9b87c9",
     system: analyst,
@@ -166,15 +216,18 @@ export const AGENTS: readonly AgentDef[] = [
       allow("patch"),
       allow("glob"),
       allow("grep"),
+      ...CALCULATORS.map((tool) => allow(tool)),
       allow("market_search"),
       allow("market_details"),
       allow("market_event"),
+      ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),
       // The analysis environment and the scripts folder usually sit outside the chat's project folder.
       allow("external_directory", `${ANALYSIS_DIR}/*`),
       allow("external_directory", `${SCRIPTS_DIR}/*`),
       allow("external_directory", `${CHARTS_DIR}/*`),
+      allow("external_directory", `${DATA_DIR}/*`),
       ...toolOutput,
     ],
   },

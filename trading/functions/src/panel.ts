@@ -43,7 +43,7 @@ async function markets(world: World, input: TabInput) {
     (await scopeEvents(world, input.scope)).map(async (eventId) => {
       const yes = await yesOf(world, eventId)
       if (!yes) return []
-      const ids = (await world.event(eventId)).instrumentIds
+      const ids = world.outcomesOf(eventId).map((o) => o.id)
       const price = priceOf(world, yes.id)
       const move = weeklyMove(world, yes.id, price)
       const group = world.groupOf(yes.id)
@@ -312,7 +312,10 @@ function eventIdOf(world: World, instrumentId: string) {
 }
 
 async function yesOf(world: World, eventId: string): Promise<Listed | undefined> {
-  const listed = (await world.event(eventId)).instrumentIds.flatMap((id) => world.storedTicker(id) ?? [])
+  // Stored outcomes first: a list of markets must not fail because the venue can't be read for one of them.
+  const stored = world.outcomesOf(eventId).map((o) => o.id)
+  const ids = stored.length ? stored : (await world.event(eventId)).instrumentIds
+  const listed = ids.flatMap((id) => world.storedTicker(id) ?? [])
   return listed.find((i) => /^yes$/i.test(i.outcome ?? "")) ?? listed[0]
 }
 

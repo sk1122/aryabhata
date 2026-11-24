@@ -38,7 +38,38 @@ describe("forecasts", () => {
   })
 })
 
+describe("the desk's forecast history", () => {
+  test("keeps why and how each number was worked out", async () => {
+    const { world, views } = setup()
+    await world.search("rain")
+    await views.addDeskForecast({ target: "dummy:RAIN.Y", probability: 0.3, rationale: "dry", because: "gauge", method: "rain.py, 20-day window" })
+    expect(views.deskForecasts("dummy:RAIN.Y")[0]).toMatchObject({ own: 0.3, because: "gauge", method: "rain.py, 20-day window" })
+  })
+})
+
 describe("user events and the track record", () => {
+  test("the desk's own view is scored on what stood at resolution, and outcomes are stored as they come", async () => {
+    const { world, views, clock } = setup()
+    await world.search("rain")
+    const db = (world as unknown as { db: import("bun:sqlite").Database }).db
+    const record = (at: string, own: number, blend: number) =>
+      db.run("insert into desk_forecast (target, probability, rationale, market_price, created_at, own) values ('dummy:RAIN.Y', ?, 'x', 0.42, ?, ?)", [blend, new Date(at).getTime(), own])
+    record("2026-01-01T00:00:00Z", 0.8, 0.55)
+    // Recorded after the event was decided: it can't count.
+    record("2026-01-03T00:00:00Z", 1, 0.99)
+    clock.now = new Date("2026-01-04T00:00:00Z")
+    expect(await views.settle()).toBe(0)
+    const venue = (world as unknown as { venues: Map<string, DummyVenue> }).venues.get("dummy")!
+    venue.resolution = async (id) => ({ instrumentId: id, outcome: "Yes", payout: 1, resolvedAt: new Date("2026-01-02T00:00:00Z"), asOf: clock.now, source: "test" })
+    expect(await views.settle()).toBe(1)
+    expect(await views.settle()).toBe(0)
+    const result = await views.record()
+    expect(result.markets[0]).toMatchObject({ probability: 0.55, own: 0.8 })
+    expect(result.own).toMatchObject({ of: 1, better: 1 })
+    expect(result.own.brier).toBeCloseTo(0.04, 10)
+    expect(result.open).toBe(0)
+  })
+
   test("scores resolved forecasts against the market price at the time", async () => {
     const { world, views } = setup()
     await world.search("rain")

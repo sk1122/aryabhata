@@ -25,7 +25,7 @@ import { AccountFigure, type PanelActions, type Scope, TabsPanel, type Tab } fro
 import { FindMarkets } from "./search"
 import { Rail } from "./rail"
 import { open, summary } from "./research"
-import { Clickable, clip, RANGES, Widget } from "./widgets"
+import { messageOf, Clickable, clip, RANGES, Widget } from "./widgets"
 
 const PANEL = "aryabhata.market"
 /** The right panel with the five tabs (behind the trading_panel flag). */
@@ -779,7 +779,10 @@ export default Plugin.define({
           () => ({ id: id(), version: state.version }),
           (key) => call(() => rpc.page({ page: "thesis", id: key.id }, locationOf())) as Promise<ThesisData>,
         )
-        const thesis = () => (data.latest && "thesis" in data.latest ? data.latest : undefined)
+        const thesis = () => {
+          const value = data.state === "errored" ? undefined : data.latest
+          return value && "thesis" in value ? value : undefined
+        }
         context.keymap.layer(() => ({
           commands: [
             { title: "Back", group: "Thesis", bind: "escape", run: back },
@@ -848,14 +851,16 @@ export default Plugin.define({
             context={context}
             view={view()}
             onView={setView}
-            holdings={holdings.latest}
-            record={record.latest}
+            // A failed read throws when read, so errors are passed on to be shown in its place.
+            holdings={holdings.state === "errored" ? undefined : holdings.latest}
+            record={record.state === "errored" ? undefined : record.latest}
+            error={[holdings, record, live].find((r) => r.state === "errored")?.error}
             back={back}
             cancelOrder={(id) => panelActions().cancelOrder(id)}
             tradeLive={() => setLiveState((draft) => void (draft.account = "live"))}
             account={liveState.account}
             onAccount={(account) => setLiveState((draft) => void (draft.account = account))}
-            live={live.latest}
+            live={live.state === "errored" ? undefined : live.latest}
             wallet={walletActions()}
             wide={dimensions().width >= TABS_PANEL_MIN_TERMINAL}
             width={dimensions().width}
@@ -1158,10 +1163,4 @@ function lastInput(result: Result, ticker?: string) {
   if (result.fn === "book") return `${ticker ?? ""} ${data.size ?? ""}`.trim()
   if (result.fn === "market") return ticker
   return undefined
-}
-
-function messageOf(cause: unknown) {
-  if (cause instanceof Error) return cause.message
-  if (typeof cause === "object" && cause && "message" in cause) return String(cause.message)
-  return String(cause)
 }

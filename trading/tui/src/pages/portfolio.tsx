@@ -2,7 +2,7 @@ import type { readPage } from "@aryabhata/functions"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, Show, Switch } from "solid-js"
 import { cents, dollars, Money, Muted, pad, round, Rule, shortDate } from "../panel"
-import { Clickable, clip } from "../widgets"
+import { Clickable, clip, messageOf } from "../widgets"
 import { type LiveData, LiveView, type WalletActions } from "./live"
 
 /**
@@ -22,6 +22,8 @@ export function PortfolioPage(props: {
   onView: (view: "holdings" | "record") => void
   holdings?: HoldingsData
   record?: RecordData
+  /** Why the last read failed, when it did. */
+  error?: unknown
   back: () => void
   cancelOrder: (id: number) => void
   tradeLive: () => void
@@ -36,6 +38,7 @@ export function PortfolioPage(props: {
   const t = () => props.context.theme
   const [filter, setFilter] = createSignal("")
   const inner = () => Math.max(40, props.width - (props.wide ? 56 : 0) - 6)
+  const waiting = (text: string) => (props.error === undefined ? text : `Could not read this page: ${messageOf(props.error)}`)
   return (
     <box flexDirection="row" flexGrow={1} minHeight={0}>
       <box flexDirection="column" flexGrow={1} minWidth={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
@@ -75,17 +78,17 @@ export function PortfolioPage(props: {
         <box height={1} />
         <Switch>
           <Match when={props.view === "holdings" && props.account === "live"}>
-            <Show when={props.live} fallback={<Muted theme={t()} text="Reading your Polymarket account…" />}>
+            <Show when={props.live} fallback={<Muted theme={t()} text={waiting("Reading your Polymarket account…")} />}>
               {(l) => <LiveView theme={t()} data={l()} width={inner()} actions={props.wallet} />}
             </Show>
           </Match>
           <Match when={props.view === "holdings"}>
-            <Show when={props.holdings} fallback={<Muted theme={t()} text="Loading…" />}>
+            <Show when={props.holdings} fallback={<Muted theme={t()} text={waiting("Loading…")} />}>
               {(h) => <Holdings theme={t()} data={h()} width={inner()} filter={filter()} onFilter={setFilter} cancelOrder={props.cancelOrder} />}
             </Show>
           </Match>
           <Match when={props.view === "record"}>
-            <Show when={props.record} fallback={<Muted theme={t()} text="Loading…" />}>
+            <Show when={props.record} fallback={<Muted theme={t()} text={waiting("Loading…")} />}>
               {(r) => <Record theme={t()} data={r()} width={inner()} />}
             </Show>
           </Match>

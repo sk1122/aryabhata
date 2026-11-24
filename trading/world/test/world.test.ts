@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DummyVenue, type Instrument, type SearchOptions } from "@aryabhata/venue-sdk"
+import { DummyVenue, type Instrument, NotFoundError, type SearchOptions } from "@aryabhata/venue-sdk"
 import { World, freeBase, outcomeCode, tickerBase } from "../src"
 
 /** The dummy venue, counting calls so tests can see when the store refetches. */
@@ -47,6 +47,43 @@ function setup() {
 }
 
 const account = { venue: "dummy", ref: "acct-1" }
+
+describe("a market the venue archived", () => {
+  class ArchivingVenue extends DummyVenue {
+    failure?: Error
+    override async event(id: string) {
+      if (this.failure) throw this.failure
+      return super.event(id)
+    }
+    override async instrument(id: string) {
+      if (this.failure) throw this.failure
+      return super.instrument(id)
+    }
+  }
+  const archived = async () => {
+    const venue = new ArchivingVenue()
+    const clock = { now: new Date("2026-01-01T00:00:00Z") }
+    const world = new World({ path: ":memory:", venues: [venue], now: () => clock.now })
+    await world.search("rain")
+    const eventId = world.storedTicker("dummy:RAIN.Y")!.eventId!
+    const event = await world.event(eventId)
+    clock.now = new Date("2026-01-02T00:00:00Z")
+    return { venue, world, eventId, event }
+  }
+
+  test("is answered from the saved copy and no longer counts as trading", async () => {
+    const { venue, world, eventId, event } = await archived()
+    venue.failure = new NotFoundError("dummy", eventId)
+    expect(await world.event(eventId)).toEqual(event)
+    expect((await world.instrument("dummy:RAIN.Y")).active).toBe(false)
+  })
+
+  test("a failed connection is still an error, not a stale answer", async () => {
+    const { venue, world, eventId } = await archived()
+    venue.failure = new Error("ECONNRESET")
+    await expect(world.event(eventId)).rejects.toThrow("ECONNRESET")
+  })
+})
 
 describe("refresh on read", () => {
   test("a quote is served from the store while fresh and refetched when stale", async () => {

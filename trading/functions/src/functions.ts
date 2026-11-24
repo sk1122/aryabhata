@@ -1,3 +1,4 @@
+import { takerFee } from "@aryabhata/world"
 import { pricedIn } from "./pricedin"
 import type { Interval, Quote } from "@aryabhata/venue-sdk"
 import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
@@ -5,7 +6,7 @@ import { FnError, type Fn, FnRegistry } from "./fn"
 import { downsample, fill } from "./math"
 import { buy, paper, risk, sell } from "./paper"
 import { cardText, event, explored, filtersOf, groupCard, map, questionOf, shown, type GroupCard } from "./research"
-import { claim, custom, evidence, forecast, record, thesis, view } from "./views"
+import { claim, custom, deskHistory, evidence, forecast, record, thesis, view } from "./views"
 
 export interface SearchData {
   query: string
@@ -107,7 +108,7 @@ export const market: Fn<MarketData> = {
       }),
     )
     const terms = instrument.terms
-    const fee = terms.feeSchedule as { rate?: number; takerOnly?: boolean } | undefined
+    const fee = terms.feeSchedule as { rate?: number; exponent?: number; takerOnly?: boolean } | undefined
     const data: MarketData = {
       ticker: instrument.ticker,
       name: instrument.name,
@@ -121,7 +122,11 @@ export const market: Fn<MarketData> = {
       siblings,
       tickSize: typeof terms.tickSize === "number" ? terms.tickSize : undefined,
       minOrderSize: typeof terms.minOrderSize === "number" ? terms.minOrderSize : undefined,
-      fees: fee?.rate !== undefined ? `${(fee.rate * 100).toFixed(1)}% ${fee.takerOnly ? "taker only" : "maker and taker"}` : undefined,
+      // The rate alone reads as a share of the price or of the winnings, and it is neither.
+      fees:
+        fee?.rate !== undefined && terms.feesEnabled !== false
+          ? `${fee.takerOnly ? "taker" : "maker and taker"}, ${(takerFee(terms, midOf(own) ?? 0.5, 1) * 100).toFixed(2)}¢ a share at ${midOf(own) === undefined ? "50¢" : "the mid"}`
+          : undefined,
       group: (() => {
         const id = world.groupOf(instrument.id)
         const group = id ? world.group(id) : undefined
@@ -139,7 +144,9 @@ export const market: Fn<MarketData> = {
       text: [
         `${data.ticker}: ${data.question}${data.outcome ? ` — outcome "${data.outcome}"` : ""}`,
         `Price as of ${asOf(own.asOf)} (${own.source}): bid ${price(own.bid)}, ask ${price(own.ask)}, mid ${price(data.quote.mid)}.`,
-        `Ends ${data.endDate ?? "unknown"}.${data.category ? ` Category: ${data.category}.` : ""}${data.fees ? ` Fees: ${data.fees}.` : ""}`,
+        // Every agent looking at a market reads this, so a repeat question starts from what the desk last worked out.
+        ...(world.views.deskForecasts(instrument.id).length ? [deskHistory(world.views.deskForecasts(instrument.id))] : []),
+        `Ends ${data.endDate ?? "unknown"}.${data.category ? ` Category: ${data.category}.` : ""}${data.fees ? ` Fees: ${data.fees} (per share = ${fee?.rate} × (price × (1 − price))${(fee?.exponent ?? 1) === 1 ? "" : `^${fee?.exponent}`}; use trade_math).` : ""}`,
         `Other outcomes: ${siblings
           .filter((s) => s.ticker !== data.ticker)
           .map((s) => `${s.ticker} ${price(s.mid)}`)

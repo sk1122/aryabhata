@@ -93,7 +93,7 @@ describe("aryabhata agents", () => {
     Effect.gen(function* () {
       const agent = yield* load
       const ids = (yield* agent.list()).map((item) => String(item.id)).sort()
-      expect(ids).toEqual(["analyst", "build", "compaction", "desk", "researcher", "skeptic", "summary", "title"])
+      expect(ids).toEqual(["analyst", "build", "compaction", "desk", "planner", "researcher", "skeptic", "summary", "supervisor", "title"])
       expect((yield* agent.get(Agent.ID.make("build")))?.hidden).toBe(true)
     }),
   )
@@ -104,7 +104,7 @@ describe("aryabhata agents", () => {
       const selected = yield* agent.select()
       expect(String(selected.id)).toBe("desk")
       expect(selected.info?.mode).toBe("primary")
-      expect(selected.info?.system).toContain("trading desk assistant")
+      expect(selected.info?.system).toContain("research desk for one trader")
     }),
   )
 
@@ -139,6 +139,28 @@ describe("aryabhata agents", () => {
         expect(effect(skeptic, action)).toBe("allow")
       for (const action of ["shell", "edit", "write", "subagent", "paper_order", "thesis_save", "desk_forecast"])
         expect(effect(skeptic, action)).toBe("deny")
+    }),
+  )
+
+  it.effect("supervisor searches to settle disagreements but cannot run code, trade or record forecasts", () =>
+    Effect.gen(function* () {
+      expect(effect(yield* agent("desk"), "subagent", "supervisor")).toBe("allow")
+      const supervisor = yield* agent("supervisor")
+      expect(supervisor?.mode).toBe("subagent")
+      for (const action of ["webfetch", "websearch", "market_details", "evidence_add", "trade_math", "touch_math", "odds_check"])
+        expect(effect(supervisor, action)).toBe("allow")
+      for (const action of ["shell", "edit", "write", "subagent", "order", "portfolio", "thesis_save", "desk_forecast"])
+        expect(effect(supervisor, action)).toBe("deny")
+    }),
+  )
+
+  it.effect("planner reads and adds to the list of ways and can do nothing else", () =>
+    Effect.gen(function* () {
+      expect(effect(yield* agent("desk"), "subagent", "planner")).toBe("allow")
+      const planner = yield* agent("planner")
+      for (const action of ["explore_read", "explore_tried", "explore_reports", "explore_open"]) expect(effect(planner, action)).toBe("allow")
+      for (const action of ["websearch", "webfetch", "shell", "subagent", "read", "my_view", "explore_settle", "desk_forecast"])
+        expect(effect(planner, action)).toBe("deny")
     }),
   )
 
@@ -184,13 +206,17 @@ describe("aryabhata market tools and commands", () => {
       const analyst = yield* agent("analyst")
       const names = registered.tools.map((tool) => tool.name).sort()
       expect(names).toEqual([
+        "data_read",
         "desk_forecast",
         "evidence_add",
         "evidence_list",
+        "explore_cover",
         "explore_if",
         "explore_open",
         "explore_read",
+        "explore_reports",
         "explore_settle",
+        "explore_tried",
         "map_link",
         "map_read",
         "map_retire",
@@ -201,28 +227,36 @@ describe("aryabhata market tools and commands", () => {
         "market_note",
         "market_search",
         "my_view",
+        "not_found",
+        "odds_check",
+        "order",
         "paper_book",
         "paper_order",
         "portfolio",
+        "priced_in",
         "risk_read",
         "thesis_draft",
         "thesis_get",
         "thesis_save",
+        "touch_math",
         "track_record",
+        "trade_math",
       ])
       // The trader's forecasts are theirs: the only forecast tool records the desk's own, and only the desk has it.
       expect(names.filter((name) => name.includes("forecast"))).toEqual(["desk_forecast"])
       expect(effect(researcher, "desk_forecast")).toBe("deny")
       expect(effect(analyst, "desk_forecast")).toBe("deny")
-      for (const name of names) expect(effect(desk, name)).toBe("allow")
+      for (const name of names.filter((name) => name !== "order")) expect(effect(desk, name)).toBe("allow")
       expect(effect(researcher, "market_search")).toBe("allow")
+      expect(effect(researcher, "data_read")).toBe("allow")
+      expect(effect(analyst, "data_read")).toBe("allow")
       expect(effect(researcher, "evidence_add")).toBe("allow")
       expect(effect(desk, "thesis")).toBe("ask")
       expect(effect(desk, "order")).toBe("ask")
       expect(effect(researcher, "paper_order")).toBe("deny")
       expect(effect(analyst, "paper_order")).toBe("deny")
       expect(effect(researcher, "thesis_save")).toBe("deny")
-      expect(effect(researcher, "map_link")).toBe("deny")
+      expect(effect(researcher, "map_link")).toBe("allow")
       expect(effect(researcher, "portfolio")).toBe("deny")
       expect(effect(analyst, "evidence_add")).toBe("allow")
       expect(effect(analyst, "market_chart")).toBe("deny")
@@ -237,6 +271,7 @@ describe("aryabhata market tools and commands", () => {
         "search",
         "market",
         "chart",
+        "pricedin",
         "book",
         "event",
         "view",

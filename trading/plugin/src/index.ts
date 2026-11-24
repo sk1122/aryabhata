@@ -1,17 +1,18 @@
+import { createHash } from "crypto"
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, orderOutput, readPage, readTab, type Result, runCommand, thesisCard } from "@aryabhata/functions"
+import { dataCsv, dataText, DATA_KINDS, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, type Result, runCommand, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
 import { cancelOrder, openOrders, placeOrder, reconnect, walletStatus } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
-import { type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
+import { ANGLES, takerFee, type Angle, type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
 import { Message, ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
 import type { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
-import { Effect, Schedule, Schema, Scope } from "effect"
+import { Effect, Schedule, Schema, SchemaGetter, Scope } from "effect"
 import { ensureCases, type Generate } from "./cases"
-import { contextBlock } from "./context"
+import { withBlocks } from "./context"
 import { briefing, briefingKey, lastBriefing, lastStarters, starters } from "./home"
 import { Definition } from "./rpc"
 
@@ -21,17 +22,21 @@ export { Definition } from "./rpc"
 /** Our agents; the engine's coding instructions are kept out of their requests. */
 const TRADING_AGENTS = new Set<string>(AGENTS.map((agent) => agent.id))
 
+const LAUNCHED =
+  "Now out. Don't answer the trader's question or record forecasts yet: once everything you mean to launch is out, say in a line or two what is running, then stop."
+
 const STEP_TOOLS: Record<string, "search" | "fetch" | "evidence"> = {
   market_search: "search",
   websearch: "search",
   webfetch: "fetch",
+  data_read: "fetch",
   evidence_add: "evidence",
 }
 
 /**
  * Built-in plugin that turns the engine into a trading harness. Registered in
  * packages/core/src/plugin/internal.ts right after the engine's own agent plugin.
- * - Agents: removes the coding agents and installs desk, researcher, analyst and skeptic.
+ * - Agents: removes the coding agents and installs desk, planner, researcher, analyst, skeptic and supervisor.
  * - RPC: the TUI's slash commands, tabs and pages read here, against world.db.
  * - Tools: the same functions, callable by the agents, and the desk's bookkeeping.
  * - Hooks: routes are tied to the subagents exploring them, with a log of their steps.
@@ -242,25 +247,47 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       Effect.forkIn(scope),
     )
 
+    // Outcomes of forecast markets are stored as they resolve, checked every hour, so every forecast gets scored.
+    yield* Effect.promise(() => world.views.settle().catch(() => 0)).pipe(
+      Effect.tap((settled) => (settled > 0 ? changed({ kind: "home" }) : Effect.void)),
+      Effect.repeat(Schedule.spaced("1 hour")),
+      Effect.forkIn(scope),
+    )
+
     // A route explored by a subagent: tie the route to the child chat when the subagent starts, and
     // log what the child searches and reads as the route's steps.
     yield* ctx.tool.hook("execute.after", (event) =>
       Effect.sync(() => {
         if (event.status !== "completed") return
         if (event.tool === "subagent") {
-          const input = event.input as { description?: string; agent?: string; sessionID?: string }
-          const routeId = routeOf(input.description ?? "")
+          const input = event.input as { description?: string; prompt?: string; agent?: string; sessionID?: string }
+          // Named in the description, or at the start of the brief: a brief mentions other routes further down.
+          const routeId = routeOf(input.description ?? "") ?? routeOf((input.prompt ?? "").slice(0, 40))
           const output = event.result.output as { sessionID?: string } | undefined
           if (output?.sessionID) world.research.linkChild(output.sessionID, event.sessionID)
           // A follow-up to a running sub-agent keeps its route; a new one always gets a route, the one it
           // names or a new route titled by its brief, under the route its parent is exploring.
           if (!output?.sessionID || input.sessionID) return
-          const route =
-            routeId ??
-            world.research.openBranch(world.research.chatOf(event.sessionID), {
-              title: input.description?.trim() || `${input.agent ?? "researcher"} task`,
-              parent: world.research.branchForSession(event.sessionID)?.id,
-            }).id
+          // The block for this message was written before the launch, and stays as it was.
+          if (event.agent === DEFAULT_AGENT) {
+            const content = event.result.content ?? []
+            event.result = { ...event.result, content: [...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content), { type: "text" as const, text: LAUNCHED }] }
+          }
+          // The planner decides which ways to go down; it goes down none itself.
+          if (input.agent === "planner") return
+          const chat = world.research.chatOf(event.sessionID)
+          const title = input.description?.trim() || `${input.agent ?? "researcher"} task`
+          const named = routeId === undefined ? undefined : world.research.tree(chat).find((b) => b.id === routeId)
+          const way = (again = false) =>
+            world.research.openBranch(chat, {
+              title: again ? `${title} (again)` : title,
+              again,
+              kind: "way",
+              parent: named?.kind === "question" ? named.id : (world.research.branchForSession(event.sessionID) ?? world.research.question(chat))?.id,
+            })
+          // Going down a way a second time is a way of its own, so the first one keeps what it found.
+          const opened = named && named.kind !== "question" ? named : way()
+          const route = (opened.subagentSessionID ? way(true) : opened).id
           world.research.linkSubagent(route, output.sessionID, input.agent ?? "researcher")
           Effect.runFork(changed({ sessionID: event.sessionID, kind: "routes" }))
           return
@@ -283,33 +310,51 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       }).pipe(Effect.ignore),
     )
 
-    // Every request starts with a short, timed picture of the trader's world (see context.ts). It is
-    // added to the request only, before the trader's latest message, and never stored in the chat.
-    yield* ctx.session.hook("context", (event) =>
-      Effect.sync(() => {
-        // The engine adds the project's coding instructions (AGENTS.md), the skills list, code
-        // references and the working directory for its coding agents. None of it is about markets and
-        // it drowned out our prompts, so trading agents keep only the date.
-        if (TRADING_AGENTS.has(event.agent))
-          event.system = event.system.flatMap((part) => {
+    // The engine adds the project's coding instructions (AGENTS.md), the skills list, code references and the
+    // working directory for its coding agents. None of it is about markets and it drowned out our prompts, so
+    // trading agents keep only the date.
+    const trim = <P extends { text: string; metadata?: Record<string, unknown> }>(agent: string, system: P[]) =>
+      !TRADING_AGENTS.has(agent)
+        ? system
+        : system.flatMap((part) => {
             const sources = (part.metadata?.experimental as { instructions?: { key: string; text: string }[] } | undefined)?.instructions
             if (!sources) return [part]
             const kept = sources.filter((source) => source.key === "core/date")
             return kept.length ? [{ ...part, text: kept.map((source) => source.text).join("\n\n") }] : []
           })
-        const last = event.messages.findLastIndex((message) => message.role === "user")
-        if (last < 0) return
-        const latest = textOf(event.messages[last]!)
-        // A sub-agent's report settles its route. The idle hook above misses agents that end in an error
-        // (a provider's content filter, say), which otherwise stay "exploring" for good.
-        const report = /^\s*<subagent sessionID="([^"]+)" state="([^"]+)"/.exec(latest)
-        const route = report ? world.research.branchForSession(report[1]!) : undefined
-        if (route?.state === "exploring") {
+    const blocks = { block: (text: string) => Message.user(text), text: textOf }
+
+    // Every message comes with a short, timed picture of the trader's world (see context.ts). It is added to the
+    // requests only, before the message, and never stored in the chat.
+    yield* ctx.session.hook("context", (event) =>
+      Effect.sync(() => {
+        event.system = trim(event.agent, event.system)
+        const last = event.messages.findLast((message) => message.role === "user")
+        if (!last) return
+        // A sub-agent's report is kept under its route and settles it. Several can arrive together. The idle hook above
+        // misses agents that end in an error (a provider's content filter, say), which otherwise stay "exploring".
+        for (const message of event.messages) {
+          const text = message.role === "user" ? textOf(message) : ""
+          const report = /^\s*<subagent sessionID="([^"]+)" state="([^"]+)"[^>]*>([\s\S]*?)(?:<\/subagent>\s*)?$/.exec(text)
+          const route = report ? world.research.branchForSession(report[1]!) : undefined
+          if (!route || route.sessionID !== world.research.chatOf(event.sessionID)) continue
+          if (!world.research.keepReport(route.id, message.id ?? "", report![3]!.trim()) && message !== last) continue
+          if (route.state !== "exploring") continue
           const failed = report![2] !== "completed"
           world.research.settleBranch(route.sessionID, route.id, failed ? "open" : "explored", failed ? `its ${route.agent ?? "agent"} stopped with an error before reporting; run it again` : undefined)
           Effect.runFork(changed({ sessionID: route.sessionID, kind: "routes" }))
         }
-        event.messages.splice(last, 0, Message.user(contextBlock(world, event.sessionID, latest)))
+        event.messages = withBlocks(world, event.sessionID, event.messages, blocks, {
+          add: true,
+          note: event.agent === "planner" ? "Agents may have reported and routes may have been added since you last looked: read explore_read and explore_reports again now, before you plan." : undefined,
+        })
+      }),
+    )
+    // Compaction re-reads the same history, so it has to look the same to reuse the provider's cache.
+    yield* ctx.session.hook("compaction", (event) =>
+      Effect.sync(() => {
+        event.system = trim(event.agent, event.system)
+        event.messages = withBlocks(world, event.sessionID, event.messages, blocks, { add: false })
       }),
     )
 
@@ -377,7 +422,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       add(
         "market_book",
         "book",
-        Schema.Struct({ ticker: Ticker, size: Schema.optional(Schema.Number.annotate({ description: "Shares to price a fill for" })) }),
+        Schema.Struct({ ticker: Ticker, size: Schema.optional(Num.annotate({ description: "Shares to price a fill for" })) }),
         (i) => `${i.ticker}${i.size ? ` ${i.size}` : ""}`,
       )
       add(
@@ -436,7 +481,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           driver: Schema.optional(Schema.NullOr(Schema.String.annotate({ description: "A driver on the map, by name" }))),
           link: Schema.optional(Schema.NullOr(Id.annotate({ description: "Map link id the evidence supports or undercuts" }))),
           thesis: Schema.optional(Schema.NullOr(Schema.String)),
-          claim: Schema.optional(Schema.NullOr(Schema.String)),
+          claim: Schema.optional(Schema.NullOr(Schema.String.annotate({ description: "Id of a claim on a saved thesis, like 'thesis-id/c1'; leave out otherwise" }))),
           direction: Schema.Literals(["for", "against", "context"]).annotate({
             description: "for: makes Yes on the ticker (or the driver happening, or the link holding) more likely; against: less likely; context: background that moves nothing",
           }),
@@ -454,7 +499,8 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           if (input.direction !== "context" && !input.likelihood) throw new Error("give a likelihood: how much more likely this report is if it is true")
           const seen = input.published ? new Date(input.published) : undefined
           const evidence = world.views.addEvidence({
-            claimId: input.claim ?? undefined,
+            // Models put the claim itself here in words; the fact is still worth keeping where it bears.
+            claimId: input.claim && !/\s/.test(input.claim.trim()) ? input.claim : undefined,
             thesisId: input.thesis ?? undefined,
             target: placeOf(input),
             linkId: input.link ?? undefined,
@@ -514,6 +560,122 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         "evidence",
       )
       write(
+        "data_read",
+        [
+          "Free financial data, with its source, time and known faults. Every row is also saved as a CSV the analyst can load.",
+          "price: query is a Yahoo symbol: AAPL, RELIANCE.NS, ^GSPC, EURUSD=X, BTC-USD, GC=F, or one futures contract such as CLF27.NYM. symbol: finds one by name.",
+          "macro: a FRED id: PCEPILFE core PCE, CPIAUCSL, CPILFESL, UNRATE, PAYEMS, ICSA, GDPC1, FEDFUNDS, DGS2, DGS10, T10YIE, DCOILWTICO, DCOILBRENTEU, DTWEXBGS, BAMLH0A0HYM2 and any other.",
+          "implied_vol: VIX, OVX (oil), GVZ (gold), VXN, BTC, ETH. positioning: futures, by contract name or CFTC code. filings: SEC, by US ticker; item is a form such as 8-K.",
+          "accounts: reported company figures, by US ticker; item is the XBRL tag (NetIncomeLoss, EarningsPerShareDiluted, Revenues, or RevenueFromContractWithCustomerExcludingAssessedTax).",
+          "nowcast: the Cleveland Fed's inflation estimate for a month (2026-10); item cpi, core_cpi, pce, core_pce. world: 'IN FP.CPI.TOTL.ZG' (World Bank). kalshi: a series ticker or words.",
+        ].join(" "),
+        Schema.Struct({
+          kind: Schema.Literals(DATA_KINDS),
+          query: Schema.String,
+          item: Schema.optional(Schema.NullOr(Schema.String)),
+          days: Schema.optional(Schema.NullOr(Num.annotate({ description: "How far back; each kind has a sensible default" }))),
+          interval: Schema.optional(Schema.NullOr(Schema.Literals(["1d", "1h", "5m"]).annotate({ description: "Prices only; 5m goes back about 60 days" }))),
+          as_of: Schema.optional(Schema.NullOr(Schema.String.annotate({ description: "ISO date or time: only what was known by then, for a backtest" }))),
+        }),
+        async (input) => {
+          const asOf = input.as_of ? new Date(input.as_of) : undefined
+          if (asOf && !(asOf.getTime() <= Date.now())) throw new Error("as_of is a past date, such as 2026-09-01")
+          if (input.days != null && !(input.days > 0)) throw new Error("days is above 0")
+          const table = await readData({ kind: input.kind, query: input.query, item: input.item ?? undefined, days: input.days ?? undefined, interval: input.interval ?? undefined, asOf })
+          const body = dataCsv(table)
+          // Named by what it holds, so a file an analyst or a piece of evidence points at never changes.
+          const file = path.join(global.data, "data", `${slugify(`${input.kind}-${input.query}`)}-${createHash("sha256").update(body).digest("hex").slice(0, 8)}.csv`)
+          await Bun.write(file, body)
+          return dataText(table, file)
+        },
+      )
+      write(
+        "trade_math",
+        [
+          "What buying a market's side costs and pays, exactly: the fee from the venue's own formula, what one share wins or loses,",
+          "the break-even chance, and the expected profit at your chance that THIS side pays. Always use it instead of working it out.",
+        ].join(" "),
+        Schema.Struct({
+          ticker: Ticker,
+          price: Schema.optional(Num.annotate({ description: "Price paid per share, 0 to 1; defaults to the best ask" })),
+          chance: Schema.optional(Num.annotate({ description: "Your chance that this ticker's side pays, 0 to 1" })),
+        }),
+        async (input) => {
+          const target = world.views.target(input.ticker)
+          if (!target || target.startsWith("user:")) throw new Error(`unknown market ${input.ticker}`)
+          const listed = await world.instrument(target)
+          const at = input.price ?? (await world.quote(target)).ask
+          if (at === undefined) throw new Error("nobody is selling; give a price")
+          const m = tradeMath(at, takerFee(listed.terms, at, 1), input.chance)
+          const cents = (n: number) => `${(n * 100).toFixed(2)}¢`
+          return [
+            `${listed.outcome ?? "Yes"} on "${String(listed.terms.question ?? listed.name)}" at ${cents(at)}:`,
+            `taker fee ${cents(m.fee)}, all-in cost ${cents(m.cost)} a share.`,
+            `If this side resolves right it wins ${cents(m.win)}; otherwise it loses ${cents(m.loss)}. Break-even chance ${(m.breakEven * 100).toFixed(1)}%.`,
+            m.ev === undefined ? "" : `At your ${(input.chance! * 100).toFixed(1)}% chance: expected ${m.ev >= 0 ? "+" : ""}${cents(m.ev)} a share.`,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        },
+      )
+      write(
+        "touch_math",
+        "The chance a price touches a level at any time before the end, and the chance it ends beyond it, at one or more yearly volatilities (no drift). Use it for hit / dip / reach markets, and say where the spot and volatility came from; check which feed and contract the market resolves on.",
+        Schema.Struct({
+          spot: Num,
+          level: Num,
+          sessions: Num.annotate({ description: "Trading sessions left (a half session is 0.5)" }),
+          volatilities: Schema.Array(Num).annotate({ description: "Yearly volatilities as fractions, e.g. 0.40, 0.49" }),
+          sessions_per_year: Schema.optional(Num.annotate({ description: "252 by default; 365 for crypto" })),
+        }),
+        (input) =>
+          input.volatilities
+            .map((vol) => {
+              const r = touchMath({ spot: input.spot, level: input.level, vol, days: input.sessions, daysPerYear: input.sessions_per_year ?? 252 })
+              return `${Math.round(vol * 100)}% volatility: touches ${input.level} with ${(r.touch * 100).toFixed(1)}%, ends beyond it with ${(r.end * 100).toFixed(1)}%`
+            })
+            .join("\n"),
+      )
+      write(
+        "odds_check",
+        [
+          "Checks that odds you are about to show hold together, and match what is on record. kind: all (exactly one happens: they add to",
+          "100%), some (at most one happens), ladder (each implies the next, in order). Alternatives may be 98-102% for rounding. Give a",
+          "ticker where an outcome is a market, and it is compared with the desk's latest forecast on it, whichever chat recorded it.",
+        ].join(" "),
+        Schema.Struct({
+          groups: Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              kind: Schema.Literals(["all", "some", "ladder"]),
+              odds: Schema.Array(
+                Schema.Struct({
+                  label: Schema.String,
+                  chance: Num.annotate({ description: "0 to 1" }),
+                  ticker: Schema.optional(Schema.NullOr(Ticker.annotate({ description: "The market side this chance is for" }))),
+                }),
+              ),
+            }),
+          ),
+        }),
+        (input) => {
+          const pct = (p: number) => `${Math.round(p * 100)}%`
+          const problems = input.groups.flatMap((group) => [
+            ...oddsProblems({ name: group.name, kind: group.kind, odds: group.odds.map((o) => ({ label: o.label, chance: o.chance })) }).map((p) => `${group.name}: ${p}.`),
+            ...group.odds.flatMap((o) => {
+              const target = o.ticker ? world.views.target(o.ticker) : undefined
+              const last = target ? world.views.deskForecasts(target).at(-1) : undefined
+              const own = last?.own ?? last?.probability
+              // The trader is shown the blend, the desk argues from its own view: either one matches the record.
+              return last && own !== undefined && Math.abs(own - o.chance) >= 0.03 && Math.abs(last.probability - o.chance) >= 0.03
+                ? [`${group.name}: "${o.label}" is ${pct(o.chance)} here, but the forecast on record (${last.createdAt.toISOString().slice(0, 16)}Z) is ${pct(own)} (blended ${pct(last.probability)}). Use it, or record a new one and say what changed.`]
+                : []
+            }),
+          ])
+          return problems.length ? `Fix before showing:\n${problems.map((p) => `- ${p}`).join("\n")}` : "These odds hold together and match the record."
+        },
+      )
+      write(
         "market_note",
         "Add one dated line to the notes on a market (by ticker) or a driver: a resolution trap, what moved it, how the book trades, a fact worth remembering.",
         Schema.Struct({ subject: Subject, text: Schema.String }),
@@ -540,7 +702,9 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           why: Schema.String.annotate({ description: "One sentence: the mechanism" }),
         }),
         (input, context) => {
-          const { link, created } = world.research.link({ ...input, by: context.agent })
+          // The effect says which way; models often leave the minus sign off the weight.
+          const weight = input.weight === undefined ? undefined : Math.abs(input.weight) * (input.effect === "lowers" ? -1 : 1)
+          const { link, created } = world.research.link({ ...input, weight, by: context.agent })
           if (input.from_base_rate !== undefined) world.research.setPrior(input.from, input.from_base_rate, input.why)
           return `${created ? "Linked" : "Updated link"} #${link.id}: ${link.from.title} ${link.effect} ${link.to.title}.`
         },
@@ -559,9 +723,10 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       write(
         "explore_open",
         [
-          "Open possibilities (routes) to explore, as children of a parent route; a sub-agent's routes go under the route it is exploring unless",
-          "it names another. Use for what could happen and for new questions your findings raise, not for lookups. chance: how likely the",
-          "possibility is to happen. Mark stance 'against' when it works against the view the chat leans to. Returns their ids.",
+          "Put routes on the list, as children of a parent route; a sub-agent's go under the route it is exploring unless it names another.",
+          "kind: question (what the trader asked; the desk opens it first), way (a direction of looking: what to look into, where, and why),",
+          "or possibility (something that could happen; give its chance). from: the finding, source or route it came out of. Mark stance",
+          "'against' when it works against the view the chat leans to. A way already on the list in other words comes back as it stands.",
         ].join(" "),
         Schema.Struct({
           parent: Schema.optional(Schema.NullOr(Id)),
@@ -570,23 +735,41 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
               title: Schema.String,
               ticker: Schema.optional(Schema.NullOr(Ticker)),
               stance: Schema.optional(Schema.NullOr(Schema.Literals(["against", "for"]))),
-              chance: Num.annotate({ description: "How likely this possibility is to happen, 0 to 1" }),
+              kind: Schema.optional(Schema.NullOr(Schema.Literals(["question", "way", "possibility"]))),
+              from: Schema.optional(Schema.NullOr(Schema.String)),
+              chance: Schema.optional(Schema.NullOr(Num.annotate({ description: "How likely this possibility is to happen, 0 to 1" }))),
             }),
           ),
         }),
         (input, context) => {
           const session = world.research.chatOf(context.sessionID)
-          const parent = input.parent ?? routeOfSession(context.sessionID)?.id
-          const opened = input.possibilities.map((p) =>
-            world.research.openBranch(session, { title: p.title, parent, ticker: p.ticker ?? undefined, stance: p.stance ?? undefined, chance: p.chance }),
-          )
-          return opened.map((b) => `#${b.id} ${b.title}`).join("\n")
+          const own = input.parent ?? routeOfSession(context.sessionID)?.id
+          return input.possibilities
+            .map((p) => {
+              const kind = p.kind ?? "possibility"
+              if (kind === "possibility" && (p.chance === undefined || p.chance === null)) throw new Error(`"${p.title}" needs a chance, or kind "way" if it is a direction to look in`)
+              const before = new Set(world.research.tree(session).map((b) => b.id))
+              const b = world.research.openBranch(session, {
+                title: p.title,
+                kind,
+                origin: p.from ?? undefined,
+                parent: kind === "question" ? undefined : (own ?? world.research.question(session)?.id),
+                ticker: p.ticker ?? undefined,
+                stance: p.stance ?? undefined,
+                chance: p.chance ?? undefined,
+              })
+              return `#${b.id} ${b.title}${before.has(b.id) ? ` (already on the list: ${b.state.replace("_", " ")})` : ""}`
+            })
+            .join("\n")
         },
         "routes",
       )
       write(
         "explore_settle",
-        "Mark a route explored, or ruled out with the reason (it has not happened or cannot now), or reopen it.",
+        [
+          "Mark a route explored, or ruled out with the reason (it has not happened or cannot now), or reopen it. Reopen, saying how far it got,",
+          "a way you could not finish (search down, no access, out of room): unfinished is not explored. Settling a question lists its gaps.",
+        ].join(" "),
         Schema.Struct({
           id: Id,
           state: Schema.Literals(["explored", "ruled_out", "open"]),
@@ -595,17 +778,72 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         (input, context) => {
           const session = world.research.chatOf(context.sessionID)
           const branch = world.research.settleBranch(session, input.id, input.state, input.reason)
-          return `#${branch.id} ${branch.state.replace("_", " ")}.`
+          const left = branch.kind === "question" && branch.state !== "open" ? world.research.coverage(branch.id).gaps : []
+          return `#${branch.id} ${branch.state.replace("_", " ")}.${left.length ? ` Say in the note that these were not settled: ${left.map((g) => `${g.angle} (${g.why})`).join("; ")}.` : ""}`
         },
         "routes",
+      )
+      write(
+        "explore_cover",
+        [
+          "Record what you found from one angle of the question, nothing included. An angle with no record counts as not looked at.",
+          `Angles: ${Object.entries(ANGLES).map(([angle, what]) => `${angle} (${what})`).join("; ")}.`,
+          "note: for found, the finding and its source; for nothing_found, what you searched and where; for not_applicable, why; for follow_up, what is left.",
+        ].join(" "),
+        Schema.Struct({
+          outcome: Schema.optional(Schema.NullOr(Schema.Literals(["found", "nothing_found", "not_applicable", "follow_up"]))).annotate({
+            description: "Always give it: found, nothing_found, not_applicable or follow_up",
+          }),
+          angle: Schema.Literals(Object.keys(ANGLES) as Angle[]),
+          note: Schema.String,
+        }),
+        (given, context) => {
+          // Left out, it counts as not finished: an angle never counts as covered by default.
+          const input = { ...given, outcome: given.outcome ?? ("follow_up" as const) }
+          const question = world.research.cover(world.research.chatOf(context.sessionID), { ...input, agent: context.agent, branchId: routeOfSession(context.sessionID)?.id })
+          return `${input.angle}: ${input.outcome.replace("_", " ")}, on "${question.title}".${given.outcome ? "" : " You gave no outcome, so it is left as a gap; call again with found, nothing_found or not_applicable if it is settled."}`
+        },
+        "routes",
+      )
+      write(
+        "explore_tried",
+        "Every search and page the chat's agents have already run, by route, so you don't run it again and can pick up where another stopped. Give words to narrow it.",
+        Schema.Struct({ about: Schema.optional(Schema.NullOr(Schema.String)) }),
+        (input, context) => {
+          const words = (input.about ?? "").toLowerCase().split(/\s+/).filter(Boolean)
+          const all = world.research
+            .tried(world.research.chatOf(context.sessionID))
+            .filter((t) => words.length === 0 || words.some((w) => `${t.step.text} ${t.branch.title}`.toLowerCase().includes(w)))
+          if (!all.length) return "Nothing tried yet."
+          const last = all.slice(-80)
+          return [...(all.length > last.length ? [`The latest ${last.length} of ${all.length}:`] : []), ...last.map((t) => `#${t.branch.id} ${t.branch.title}: ${t.step.kind} ${t.step.text}`)].join("\n")
+        },
+      )
+      write(
+        "explore_reports",
+        "What this chat's agents reported, in full, under the routes they went down: findings, what they could not find, conflicts and the leads they left. ids: only these routes; leave it out for every report.",
+        Schema.Struct({
+          ids: Schema.optional(Schema.NullOr(Schema.Array(Id))),
+          earlier: Schema.optional(Schema.NullOr(Schema.Boolean.annotate({ description: "The reports of earlier chats on the same question instead; say how old they are" }))),
+        }),
+        (input, context) => {
+          const chat = world.research.chatOf(context.sessionID)
+          const title = world.research.tree(chat).filter((b) => b.parentId === undefined).map((b) => b.title).join(" ")
+          const chats = input.earlier ? world.research.related(title, chat).map((r) => r.sessionID) : [chat]
+          const all = chats.flatMap((id) => world.research.reports(id)).filter((r) => !input.ids?.length || input.ids.includes(r.branch.id))
+          if (!all.length) return "No reports yet."
+          return all.map((r) => `## #${r.branch.id} ${r.branch.title} (${r.branch.agent ?? "agent"}, ${r.branch.state.replace("_", " ")}, ${r.at.toISOString().slice(0, 16)}Z)\n${r.text}`).join("\n\n")
+        },
       )
       write(
         "explore_if",
         "Record what a market would be if a route comes true (e.g. if the ceasefire holds, the hike market falls to about 35%), and how likely the route is (chance).",
         Schema.Struct({ id: Id.annotate({ description: "Route id" }), ticker: Ticker, probability: Num, chance: Schema.optional(Num) }),
         (input) => {
-          const branch = world.research.setIf(input.id, input.ticker, input.probability, input.chance)
-          return `#${branch.id}: if it happens, ${input.ticker} at ${Math.round(input.probability * 100)}%.`
+          // "It would settle it" comes as 0 or 1; nothing here is certain.
+          const inside = (p: number) => Math.min(0.99, Math.max(0.01, p))
+          const branch = world.research.setIf(input.id, input.ticker, inside(input.probability), input.chance === undefined ? undefined : inside(input.chance))
+          return `#${branch.id}: if it happens, ${input.ticker} at ${Math.round(branch.ifProbability! * 100)}%.`
         },
         "routes",
       )
@@ -645,9 +883,10 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         ].join(" "),
         Schema.Struct({
           ticker: Ticker,
-          probability: Num.annotate({ description: "Your own probability of Yes on this ticker, before the market, 0.01 to 0.99" }),
+          probability: Num.annotate({ description: "Your own probability of Yes on this ticker, before the market, 0.01 to 0.99. Where the analyst computed one, its central number exactly: not averaged with the skeptic's, not adjusted" }),
           lean: Schema.Literals(["yes", "no"]).annotate({ description: "Which way you expect this ticker to resolve" }),
           because: Schema.String.annotate({ description: "What new evidence or analysis moved you, by id where there is one" }),
+          method: Schema.optional(Schema.NullOr(Schema.String.annotate({ description: "How the number was worked out, so it can be worked out again: script path, model, data and windows, the clock (sessions left, days a year), and each input's value and time" }))),
           belief: Schema.optional(
             Schema.Literals(["yes", "no"]).annotate({
               description:
@@ -684,6 +923,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             rationale: input.rationale,
             lean: input.lean,
             because: input.because,
+            method: input.method ?? undefined,
             sessionID: world.research.chatOf(context.sessionID),
           })
           markChat(context.sessionID, target, "desk")
@@ -838,7 +1078,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           kill: Schema.optional(Schema.String.annotate({ description: "What would prove the thesis wrong" })),
           markets: Schema.optional(Schema.Array(Ticker)),
           claims: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, ticker: Schema.optional(Ticker) }))),
-          links: Schema.optional(Schema.Array(Schema.Number)),
+          links: Schema.optional(Schema.Array(Id)),
           body: Schema.optional(Schema.String.annotate({ description: "The thesis document, Markdown (## Why, ## The case, ## What would change my mind)" })),
         }),
         execute: (input, context) =>
@@ -947,7 +1187,13 @@ function stepText(tool: string, input: unknown) {
 
 /** Numbers as models send them: 12 or "12", never Infinity or NaN. */
 const Num = Schema.Union([Schema.Finite, Schema.FiniteFromString])
-const Id = Num
+/** Ids as models send them: 12, "12", "#12" or "route #12". */
+const Id = Schema.Union([
+  Schema.Finite,
+  Schema.String.check(Schema.isPattern(/^\D*\d+$/)).pipe(
+    Schema.decodeTo(Schema.Finite, { decode: SchemaGetter.transform((text) => Number(/\d+$/.exec(text)![0])), encode: SchemaGetter.transform(String) }),
+  ),
+])
 /** Likelihood ratios an agent can give for a piece of evidence. */
 const LIKELIHOODS = ["1.2x", "1.5x", "2x", "3x", "5x", "10x"] as const
 const Ticker = Schema.String.annotate({ description: "Market ticker, e.g. FED-CUT-RATES-MAR26.Y; find tickers with market_search" })

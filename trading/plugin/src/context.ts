@@ -7,7 +7,7 @@ import type { World } from "@aryabhata/world"
  * this chat. Everything here is read from the store without fetching, and carries its time, so the
  * agent can quote it. Sections are left out when empty.
  */
-export function contextBlock(world: World, sessionID: string, latest: string, now = new Date()) {
+export function contextBlock(world: World, sessionID: string, latest: string, now = new Date(), note?: string) {
   const paper = world.paper.orders().length ? world.paper.held() : []
   const focusId = world.focus(sessionID)
   const focus = focusId ? world.storedTicker(focusId) : undefined
@@ -17,8 +17,10 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
   const activity = world.research.activity(sessionID, now.getTime() - 30 * 60_000, 6)
   const positions = world.accounts().flatMap((account) => world.lastPositions(account)).filter((p) => p.status !== "resolved")
   const theses = world.views.theses("active").slice(0, 5)
+  // A sub-agent works for a chat: that chat's exploration is its own, not an earlier one, and its brief says what to do.
+  const helper = world.research.chatOf(sessionID) !== sessionID
   const tree = world.research.tree(sessionID)
-  const related = world.research.related(latest, sessionID)
+  const related = helper ? [] : world.research.related(latest, sessionID)
   // The engine wakes the desk each time a sub-agent finishes; its report arrives as the latest message.
   const reported = /^\s*<subagent sessionID="([^"]+)"/.exec(latest)?.[1]
   const researching = tree.filter((b) => b.state === "exploring" && b.subagentSessionID && b.subagentSessionID !== reported)
@@ -35,7 +37,8 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
     .slice(0, 6)
 
   const sections = [
-    `Now: ${stamp(now)}.`,
+    `As of ${stamp(now)}.`,
+    note,
     focus &&
       [
         `Looking at: ${focus.ticker} "${questionOf(focus)}"`,
@@ -79,7 +82,8 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
         : `Still researching: ${researching.map((b) => `"${b.title}"`).join(", ")}. Don't answer the trader's question or record forecasts yet: say in a line or two what is running and what each will settle, then stop. You are woken as each reports.`),
     reported !== undefined &&
       researching.length === 0 &&
-      "That was the last agent out. Now write the synthesis the trader is waiting for: one research note across every agent's report since the trader's last message (read explore_read), not just this last one. Settle disagreements between the agents first, then record forecasts that changed.",
+      (lastOut(world, sessionID, /^\s*<subagent [^>]*/.exec(latest)![0]) ??
+      "That was the last agent out. Now answer the trader's last message, across every agent's report since it (read explore_read), not just this last one. Settle disagreements between the agents first, then record forecasts that changed. If that message asked a question, write the synthesis: one research note after Deep research, otherwise the shape the question calls for. If it challenged an answer you gave, write no note: say whether the answer stands or what changes, and only that."),
     tree.length &&
       `This chat's exploration: ${count(tree, "explored")} explored, ${count(tree, "open")} open, ${count(tree, "ruled_out")} ruled out${
         tree.some((b) => b.stale) ? `, ${tree.filter((b) => b.stale).length} stale (their market moved)` : ""
@@ -87,10 +91,49 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
     related.length &&
       `Explored before in other chats: ${related
         .map((r) => `"${r.root.title}" (${stamp(r.root.updatedAt)}: ${r.explored} explored, ${r.ruledOut} ruled out${r.stale ? `, ${r.stale} stale` : ""})`)
-        .join("; ")}. Say so once and offer to re-explore what changed rather than starting over.`,
+        .join("; ")}. Say so once. Read what it found (explore_reports with earlier) and the desk's forecasts (my_view) before starting, and work on what changed. Deep research still goes through the planner.`,
   ].filter((line): line is string => typeof line === "string" && line.length > 0)
 
   return `<context>\n${sections.join("\n")}\n</context>`
+}
+
+/**
+ * Puts each message's block before it: the ones already given, word for word where they were, and a new one for the
+ * latest message. Removing or rewriting a block already sent changes the history, which makes the provider re-read
+ * everything after it at full price and throw away the model's earlier reasoning. So a block is written once, kept
+ * across restarts, and never updated while its message is being worked on.
+ */
+export function withBlocks<M extends { id?: string; role: string }>(
+  world: World,
+  sessionID: string,
+  messages: readonly M[],
+  make: { block: (text: string) => M; text: (message: M) => string },
+  options: { add: boolean; now?: Date; note?: string },
+) {
+  const last = options.add ? messages.findLastIndex((message) => message.role === "user") : -1
+  const latest = messages[last]
+  const given = world.research.blocks(sessionID)
+  const fresh =
+    latest && !given.has(latest.id ?? "") ? contextBlock(world, sessionID, make.text(latest), options.now, options.note) : undefined
+  if (latest?.id && fresh) world.research.keepBlock(sessionID, latest.id, fresh)
+  return messages.flatMap((message, at) => {
+    const block = at === last && fresh ? fresh : message.role === "user" && message.id ? given.get(message.id) : undefined
+    return block ? [make.block(block), message] : [message]
+  })
+}
+
+/**
+ * What to do when nothing is running and the question is still open: after a wave, ask the planner; after the
+ * planner, follow it. Nothing to say (so: answer) when the chat has no open question.
+ */
+function lastOut(world: World, sessionID: string, report: string) {
+  const question = world.research.question(sessionID)
+  if (!question || (question.state !== "open" && question.state !== "exploring")) return undefined
+  const { untouched, sent } = world.research.progress(sessionID, question.id)
+  const state = `${sent} agents sent so far, ${untouched.length} ways not gone down`
+  if (world.research.isPlanner(/sessionID="([^"]+)"/.exec(report)![1]!))
+    return `The planner reported (${state}). If it named a wave, launch exactly those briefs now, then say in one line what is out. If it said done, settle the question with explore_settle, record the analyst's central number as it stands, then answer the trader's last message across every agent's report (read explore_read), as one research note with everything it left under "Not explored". If that message challenged an answer, write no note: say whether it stands or what changes.`
+  return `That was the last agent of this wave (${state}). File what came in if it isn't filed, and send the supervisor any contradiction. Then, if the trader's last message asked a question, launch the planner and stop: write no answer until it says done. If it challenged an answer you gave, skip the planner: say whether the answer stands or what changes, and only that.`
 }
 
 const RECENT_MS = 2 * 60 * 60 * 1000

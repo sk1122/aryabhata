@@ -16,6 +16,8 @@ import type { World } from "./world"
 export type Effect = "raises" | "lowers"
 export type LinkStatus = "proposed" | "accepted" | "retired"
 export type BranchState = "open" | "exploring" | "explored" | "ruled_out"
+/** A question the trader asked, a way of looking into it, or something that could happen. */
+export type BranchKind = "question" | "way" | "possibility"
 export type Stance = "against" | "for"
 export type StepKind = "search" | "fetch" | "evidence" | "summary"
 
@@ -44,7 +46,10 @@ export interface Branch {
   id: number
   sessionID: string
   parentId?: number
+  kind: BranchKind
   title: string
+  /** The finding, source or route this one came out of. */
+  origin?: string
   target?: string
   state: BranchState
   reason?: string
@@ -62,6 +67,31 @@ export interface Branch {
   /** How likely the possibility is to happen, as the agent that opened or explored it put it. */
   chance?: number
   updatedAt: Date
+}
+
+/** The angles every question is looked at from. One with no entry has not been looked at, which is never "nothing there". */
+export const ANGLES = {
+  rules: "what exactly decides it, and the source it resolves on",
+  state: "the current numbers, at the source that publishes them",
+  actors: "who decides or moves it, what they want and what binds them",
+  mechanism: "what causes it and how that passes through",
+  precedent: "earlier cases, the base rate and how this one differs",
+  calendar: "what is scheduled before it is settled",
+  flows: "supply, demand, money and positioning",
+  pricing: "what markets and options already imply",
+  knock_on: "what it moves next",
+  counter: "the best case against the view",
+  reliability: "which sources or data could be wrong, late or planted",
+} as const
+export type Angle = keyof typeof ANGLES
+export type CoverOutcome = "found" | "nothing_found" | "not_applicable" | "follow_up"
+
+export interface Cover {
+  angle: Angle
+  outcome: CoverOutcome
+  note: string
+  agent: string
+  branchId?: number
 }
 
 export interface BranchStep {
@@ -441,19 +471,34 @@ export class Research {
 
   // ----- explorations -----
 
-  /** Opens a possibility in a chat's exploration, under a parent or as a new root. */
-  openBranch(sessionID: string, input: { title: string; parent?: number; ticker?: string; stance?: Stance; chance?: number }) {
+  /**
+   * Opens a question, a way of looking into one or a possibility, under a parent or as a new root. A way already
+   * on the list anywhere under the same question, in other words, is the same way and is returned as it stands, unless it is being gone
+   * down `again`.
+   */
+  openBranch(
+    sessionID: string,
+    input: { title: string; parent?: number; ticker?: string; stance?: Stance; chance?: number; kind?: BranchKind; origin?: string; again?: boolean },
+  ) {
     if (input.chance !== undefined && !(input.chance > 0 && input.chance < 1)) throw new Error("chance is between 0 and 1")
     if (input.parent !== undefined && !this.branchById(input.parent, sessionID)) throw new Error(`no branch ${input.parent} in this chat`)
     const same = this.tree(sessionID).find((b) => b.parentId === input.parent && b.title.toLowerCase() === input.title.trim().toLowerCase())
-    if (same) return same
+    if (same && !input.again) return same
+    if (input.kind === "way" && !input.again) {
+      const root = input.parent === undefined ? undefined : this.questionOf(input.parent)?.id
+      const words = wordsOf(input.title)
+      const alike = this.tree(sessionID).find(
+        (b) => b.kind === "way" && b.stance === input.stance && this.questionOf(b.id)?.id === root && overlap(words, wordsOf(b.title)) >= SAME_WAY,
+      )
+      if (alike) return alike
+    }
     const target = input.ticker ? this.world.resolve(input.ticker) : undefined
     if (input.ticker && !target) throw new Error(`unknown ticker ${input.ticker}`)
     const at = this.now().getTime()
     const result = this.db
       .query(
-        `insert into branch (session_id, parent_id, title, target, state, price_at, stance, probability, created_at, updated_at)
-         values (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+        `insert into branch (session_id, parent_id, title, target, state, price_at, stance, probability, created_at, updated_at, kind, origin)
+         values (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         sessionID,
@@ -465,8 +510,66 @@ export class Research {
         input.chance ?? null,
         at,
         at,
+        input.kind ?? "possibility",
+        input.origin?.trim() || null,
       )
     return this.branchById(Number(result.lastInsertRowid), sessionID)!
+  }
+
+  /** The question a route is under, following its parents up. */
+  questionOf(branchId: number): Branch | undefined {
+    const row = this.rowById(branchId)
+    if (!row) return undefined
+    if (row.kind === "question") return this.toBranch(row)
+    return row.parent_id === null ? undefined : this.questionOf(row.parent_id)
+  }
+
+  /** The question this chat is working on: the latest not settled, or the latest of all, for a recheck after it was. */
+  question(sessionID: string): Branch | undefined {
+    const questions = this.tree(sessionID).filter((b) => b.kind === "question")
+    return questions.findLast((b) => b.state === "open" || b.state === "exploring") ?? questions.at(-1)
+  }
+
+  /** The ways under a question that nobody has gone down, and how many agents have been sent on it. */
+  progress(sessionID: string, questionId: number) {
+    const ways = this.tree(sessionID).filter((b) => b.kind === "way" && this.questionOf(b.id)?.id === questionId)
+    return { untouched: ways.filter((b) => b.state === "open"), sent: ways.filter((b) => b.subagentSessionID).length }
+  }
+
+  /** Records what was found from one angle of a question, nothing included. */
+  cover(sessionID: string, input: Cover) {
+    if (!input.note.trim()) throw new Error("say what was found, what was searched, or why it does not apply")
+    const question = (input.branchId === undefined ? undefined : this.questionOf(input.branchId)) ?? this.question(sessionID)
+    if (!question) throw new Error("this chat has no open question; open one with explore_open")
+    this.db
+      .query("insert into coverage (session_id, question_id, branch_id, angle, outcome, note, agent, at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(sessionID, question.id, input.branchId ?? null, input.angle, input.outcome, input.note.trim(), input.agent, this.now().getTime())
+    return question
+  }
+
+  /** What was found from each angle of a question, and the angles that are gaps: never looked at, or left to follow up. */
+  coverage(questionId: number) {
+    const entries = this.db
+      .query<{ angle: string; outcome: string; note: string; agent: string; branch_id: number | null }, [number]>(
+        "select angle, outcome, note, agent, branch_id from coverage where question_id = ? order by at, id",
+      )
+      .all(questionId)
+      .map((row): Cover => ({ angle: row.angle as Angle, outcome: row.outcome as CoverOutcome, note: row.note, agent: row.agent, branchId: row.branch_id ?? undefined }))
+    const gaps = (Object.keys(ANGLES) as Angle[]).flatMap((angle) => {
+      const last = entries.findLast((e) => e.angle === angle)
+      if (!last) return [{ angle, why: "not looked at" }]
+      return last.outcome === "follow_up" ? [{ angle, why: last.note }] : []
+    })
+    return { entries, gaps }
+  }
+
+  /** Every search and page any agent of this chat has already run, by route. */
+  tried(sessionID: string) {
+    return this.tree(sessionID).flatMap((b) =>
+      this.steps(b.id)
+        .filter((s) => s.kind === "search" || s.kind === "fetch")
+        .map((s) => ({ branch: b, step: s })),
+    )
   }
 
   /** Marks a possibility explored or ruled out (with the reason), or reopens it. */
@@ -554,6 +657,50 @@ export class Research {
       })
   }
 
+  // ----- reports -----
+
+  /** Keeps what an agent reported under its route. False when this report was already kept. */
+  keepReport(branchId: number, messageID: string, text: string) {
+    return (
+      this.db
+        .query("insert or ignore into branch_report (branch_id, message_id, text, at) values (?, ?, ?, ?)")
+        .run(branchId, messageID, text, this.now().getTime()).changes > 0
+    )
+  }
+
+  /** Every report in a chat, oldest first, with its route. */
+  reports(sessionID: string) {
+    const branches = new Map(this.tree(sessionID).map((b) => [b.id, b]))
+    return this.db
+      .query<{ branch_id: number; text: string; at: number }, [string]>(
+        "select r.branch_id, r.text, r.at from branch_report r join branch b on b.id = r.branch_id where b.session_id = ? order by r.at, r.rowid",
+      )
+      .all(sessionID)
+      .flatMap((row) => {
+        const branch = branches.get(row.branch_id)
+        return branch ? [{ branch, text: row.text, at: new Date(row.at) }] : []
+      })
+  }
+
+  // ----- context blocks -----
+
+  /** Keeps the block given with a message. The first one stands. */
+  keepBlock(sessionID: string, messageID: string, block: string) {
+    this.db
+      .query("insert or ignore into context_block (session_id, message_id, block, created_at) values (?, ?, ?, ?)")
+      .run(sessionID, messageID, block, this.now().getTime())
+  }
+
+  /** The blocks already given in a chat, by message. */
+  blocks(sessionID: string) {
+    return new Map(
+      this.db
+        .query<{ message_id: string; block: string }, [string]>("select message_id, block from context_block where session_id = ?")
+        .all(sessionID)
+        .map((row) => [row.message_id, row.block]),
+    )
+  }
+
   // ----- subagent chats -----
 
   /** Records that a chat started a subagent chat. */
@@ -561,6 +708,11 @@ export class Research {
     this.db
       .query("insert or ignore into chat_child (child_session_id, session_id, created_at) values (?, ?, ?)")
       .run(childSessionID, this.chatOf(sessionID), this.now().getTime())
+  }
+
+  /** A sub-agent's chat that works no route of its own: the planner's. */
+  isPlanner(sessionID: string) {
+    return this.chatOf(sessionID) !== sessionID && !this.branchForSession(sessionID)
   }
 
   /** The trader's chat a session belongs to: itself, or the chat that started it when it is a subagent's. */
@@ -695,7 +847,9 @@ export class Research {
       id: row.id,
       sessionID: row.session_id,
       parentId: row.parent_id ?? undefined,
+      kind: (row.kind ?? "possibility") as BranchKind,
       title: row.title,
+      origin: row.origin ?? undefined,
       target: row.target ?? undefined,
       state: row.state as BranchState,
       reason: row.reason ?? undefined,
@@ -734,6 +888,24 @@ function significant(text: string) {
   )
 }
 
+/** How alike two ways must read to be the same one. Numbers and short words count, so 25 and 50 stay apart. */
+const SAME_WAY = 0.75
+
+function wordsOf(text: string) {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9.]+/)
+      .filter((w) => w && !STOP.has(w)),
+  )
+}
+
+function overlap(a: Set<string>, b: Set<string>) {
+  const shared = [...a].filter((w) => b.has(w)).length
+  const all = new Set([...a, ...b]).size
+  return all === 0 ? 0 : shared / all
+}
+
 interface NodeRow {
   id: string
   kind: string
@@ -754,6 +926,8 @@ interface LinkRow {
 }
 
 interface BranchRow {
+  kind: string | null
+  origin: string | null
   id: number
   session_id: string
   parent_id: number | null

@@ -471,3 +471,9 @@ function formatDay(iso: string, withYear = false) {
 function formatTime(date: Date) {
   return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`
 }
+
+export function messageOf(cause: unknown) {
+  if (cause instanceof Error) return cause.message
+  if (typeof cause === "object" && cause && "message" in cause) return String(cause.message)
+  return String(cause)
+}

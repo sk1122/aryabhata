@@ -384,6 +384,19 @@ create table if not exists chat_child (
 );
 
 -- What an agent did while exploring a route: one line per search, read or evidence item.
+create table if not exists coverage (
+  id integer primary key,
+  session_id text not null,
+  question_id integer not null,
+  branch_id integer,
+  angle text not null,
+  outcome text not null,
+  note text not null,
+  agent text not null,
+  at integer not null
+);
+create index if not exists coverage_question on coverage (question_id, at);
+
 create table if not exists branch_step (
   id integer primary key autoincrement,
   branch_id integer not null,
@@ -437,6 +450,24 @@ create table if not exists belief (
   desk real,
   contributions text not null,
   computed_at integer not null
+);
+
+-- What each agent reported to the desk, under the route it went down, for the planner and later agents to read.
+create table if not exists branch_report (
+  branch_id integer not null,
+  message_id text not null,
+  text text not null,
+  at integer not null,
+  primary key (branch_id, message_id)
+);
+
+-- The <context> block given with each message, so every later request repeats it word for word in the same place.
+create table if not exists context_block (
+  session_id text not null,
+  message_id text not null,
+  block text not null,
+  created_at integer not null,
+  primary key (session_id, message_id)
 );
 
 -- Priced-in checks: did a market move before a piece of news or after it (functions/pricedin.ts).

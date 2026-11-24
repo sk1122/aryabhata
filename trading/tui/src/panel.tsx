@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable } from "@opentui/core"
 import { createEffect, createResource, For, type JSX, Match, on, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Clickable, clip } from "./widgets"
+import { Clickable, clip, messageOf } from "./widgets"
 
 /**
  * The right panel: five tabs, the same on every screen. In a chat they cover that chat, on home the
@@ -97,6 +97,8 @@ export function TabsPanel(props: {
   const inner = () => Math.max(20, props.width - 4)
   // Right after a tab switch the last read still holds the previous tab's rows: draw only this tab's.
   const fresh = () => {
+    // A failed read throws when read; the error is shown in its place.
+    if (data.state === "errored") return undefined
     const value = data.latest as { tab?: string; detail?: unknown; rows?: unknown } | undefined
     if (value?.tab !== props.tab) return undefined
     if (props.tab === "markets" && Boolean(current().open) !== ("detail" in value && !("rows" in value))) return undefined
@@ -193,7 +195,7 @@ export function TabsPanel(props: {
       <Rule theme={theme()} />
       <scrollbox flexGrow={1} minHeight={0} scrollbarOptions={{ visible: false }}>
         <Show when={!(props.markets && props.tab === "markets" && !current().open)} fallback={props.markets?.view}>
-        <Show when={fresh()} fallback={<Muted theme={theme()} text="Loading…" />}>
+        <Show when={fresh()} fallback={<Muted theme={theme()} text={data.state === "errored" ? `Could not read this tab: ${messageOf(data.error)}` : "Loading…"} />}>
           <Switch>
             <Match when={marketDetail()}>
               {(detail) => (

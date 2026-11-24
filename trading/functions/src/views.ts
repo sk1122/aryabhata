@@ -1,4 +1,4 @@
-import type { Thesis } from "@aryabhata/world"
+import type { DeskForecast, Thesis } from "@aryabhata/world"
 import { asOf, points, price } from "./format"
 import { FnError, type Fn } from "./fn"
 import { downsample } from "./math"
@@ -71,7 +71,7 @@ export const view: Fn<ViewData> = {
   instrument: "required",
   tool: {
     name: "my_view",
-    description: "The trader's own view of one market by ticker: their forecasts with the market price at each, theses and evidence.",
+    description: "The forecasts on one market by ticker: the trader's, and every one the desk made, with the date, the market price then, why, and how it was worked out; the theses and evidence too.",
   },
   async run({ instrumentId }, world) {
     const views = world.views
@@ -107,7 +107,8 @@ export const view: Fn<ViewData> = {
         `The trader's view of ${target.ticker} (${target.name}). Market now ${price(data.market)}.`,
         forecasts.length
           ? `Forecasts: ${forecasts.map((f) => `${pct(f.probability)} on ${asOf(f.createdAt)} (market ${price(f.marketPrice)})`).join("; ")}.`
-          : "No forecasts yet.",
+          : "No forecasts by the trader yet.",
+        deskHistory(views.deskForecasts(instrumentId!)),
         data.theses.length ? `In theses: ${data.theses.map((t) => `${t.title} (${t.id}, ${t.status})`).join("; ")}.` : "Not in any thesis.",
         data.evidence.length
           ? `Evidence: ${data.evidence.map((e) => `[${e.direction}, ${e.strength}] ${e.summary}`).join("; ")}.`
@@ -116,6 +117,18 @@ export const view: Fn<ViewData> = {
       data,
     }
   },
+}
+
+/** The latest in full, so it can be worked out again; older ones in a line. */
+export function deskHistory(forecasts: DeskForecast[]) {
+  if (!forecasts.length) return "The desk has made no forecast on it."
+  const line = (f: DeskForecast) => `${asOf(f.createdAt)}: own view ${f.own === undefined ? "not kept" : pct(f.own)}, recorded ${pct(f.probability)}, market then ${price(f.marketPrice)}`
+  const last = forecasts.at(-1)!
+  return [
+    `The desk's latest forecast, ${line(last)}. Why: ${last.rationale}${last.because ? ` Moved by: ${last.because}.` : ""} How it was worked out: ${last.method ?? "not kept"}.`,
+    ...(forecasts.length > 1 ? [`Earlier: ${forecasts.slice(-9, -1).map(line).join("; ")}.`] : []),
+    "An old forecast is not evidence: what it rested on may have changed.",
+  ].join("\n")
 }
 
 export interface ThesisCardData {
@@ -370,7 +383,7 @@ export const record: Fn<RecordData> = {
   instrument: "none",
   tool: {
     name: "track_record",
-    description: "The trader's track record: Brier score, the market's Brier on the same forecasts, and skill vs market (positive beats the market).",
+    description: "The track record, the trader's and the desk's: Brier score (lower is better) against the market's price at the same moments, on resolved markets.",
   },
   async run(_input, world) {
     const result = await world.views.record()
@@ -384,12 +397,23 @@ export const record: Fn<RecordData> = {
       })),
     )
     const fmt = (n?: number) => (n === undefined ? "—" : n.toFixed(3))
+    const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined)
     return {
       title: "Track record",
       notice: result.scored.length ? `${result.scored.length} scored, skill vs market ${fmt(result.skill)}` : "No resolved forecasts yet",
-      text: result.scored.length
-        ? `Track record over ${result.scored.length} resolved forecasts (${result.pending} still open): Brier ${fmt(result.brier)}, market Brier ${fmt(result.marketBrier)}, skill vs market ${fmt(result.skill)} (positive beats the market). Too few to judge below about 30.`
-        : `No resolved forecasts yet; ${result.pending} waiting on their events.`,
+      text: [
+        result.markets.length
+          ? `All forecasts, the one that stood when each market resolved: ${result.markets.length} resolved (${result.open} open), Brier ${fmt(mean(result.markets.map((m) => m.brier)))}, market ${fmt(mean(result.markets.flatMap((m) => m.marketBrier ?? [])))}, better than the market on ${result.beatMarket.better} of ${result.beatMarket.of}.${result.enough ? "" : " Too few to judge below 20."}`
+          : `No forecast market has resolved yet; ${result.open} open.`,
+        result.own.of
+          ? `The desk's own view before blending with the price: Brier ${fmt(result.own.brier)} against the market's ${fmt(result.own.marketBrier)}, better on ${result.own.better} of ${result.own.of}.`
+          : "",
+        result.scored.length
+          ? `The trader's own: track record over ${result.scored.length} resolved forecasts (${result.pending} still open): Brier ${fmt(result.brier)}, market Brier ${fmt(result.marketBrier)}, skill vs market ${fmt(result.skill)} (positive beats the market). Too few to judge below about 30.`
+          : `None of the trader's own forecasts has resolved; ${result.pending} waiting on their events.`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
       data: { count: result.scored.length, pending: result.pending, brier: result.brier, marketBrier: result.marketBrier, skill: result.skill, recent },
     }
   },

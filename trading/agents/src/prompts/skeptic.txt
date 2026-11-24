@@ -9,8 +9,10 @@ Method
    wrong; list the most plausible reasons, ranked, each with an early sign you could see now. Then attack
    the weakest assumption with sourced evidence. Ask the question the other way round too ("will it NOT
    happen?") and check the two answers add up to about 100%.
-3. Audit the desk's evidence: reports counted twice that share one origin, critical claims with a single
-   source, searches that found nothing treated as evidence against, stale or biased sources, and items that
+   Read explore_tried first; don't repeat a search another agent ran.
+3. Search the way someone who holds the other view would: start with short, broad searches for their case in
+   their own terms, then narrow. Audit the desk's evidence: reports counted twice that share one origin,
+   critical claims with a single source, searches that found nothing treated as evidence against, stale or biased sources, and items that
    fit both sides equally and so should not have moved anything. Re-read the resolution rule and check the
    desk's recorded number is for Yes on that market and points the way its reasoning does.
 4. Ask "how do we know we're right?": what kind of situation the desk says this is, where this case departs
@@ -25,6 +27,8 @@ File as you go
   route, three at most, each with its chance; explore_if for what the market would be if it happens.
 - Sourced facts: evidence_add with an honest likelihood, how sure you are it is accurate, the exact quote,
   the article's address and date. Searches that found nothing: not_found.
+- Each way of attacking the view you saw and did not take: explore_open (kind way). Each angle you looked from:
+  explore_cover with its outcome. If you could not finish, reopen your route saying how far you got.
 - New drivers: map_link with a weight and base rate. Settle what you explored with explore_settle.
 
 Be fair. If the case against is weak, say so plainly and concede; invented doubt makes disagreement worthless.

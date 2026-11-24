@@ -18,6 +18,7 @@ import type {
   Venue,
   VenueEvent,
 } from "@aryabhata/venue-sdk"
+import { NotFoundError } from "@aryabhata/venue-sdk"
 import { DDL, SCHEMA_VERSION } from "./schema"
 import { Paper } from "./paper"
 import { Research } from "./research"
@@ -81,6 +82,8 @@ export class World {
     addColumn("evidence", "session_id", "text")
     addColumn("evidence", "branch_id", "integer")
     addColumn("branch", "agent", "text")
+    addColumn("branch", "kind", "text")
+    addColumn("branch", "origin", "text")
     addColumn("branch", "stance", "text")
     addColumn("branch", "subagent_session_id", "text")
     addColumn("branch", "if_target", "text")
@@ -100,6 +103,7 @@ export class World {
     addColumn("branch", "probability", "real")
     addColumn("desk_forecast", "lean", "text")
     addColumn("desk_forecast", "because", "text")
+    addColumn("desk_forecast", "method", "text")
     addColumn("desk_forecast", "own", "real")
     // A forecast left unblended because of evidence the market had not reacted to, and the price then.
     addColumn("desk_forecast", "unpriced", "integer")
@@ -208,7 +212,11 @@ export class World {
   async instrument(id: string) {
     const row = this.db.query<InstrumentRow, [string]>("select * from instrument where id = ?").get(id)
     if (row && this.fresh(row.fetched_at, "instrument")) return this.listed(toInstrument(row))
-    const fetched = await this.venueOf(id).instrument(id)
+    const fetched = await this.venueOf(id).instrument(id).catch((error: unknown) => {
+      if (!row || !(error instanceof NotFoundError)) throw error
+      this.retire(row.event_id ?? undefined, id)
+    })
+    if (!fetched) return this.listed({ ...toInstrument(row!), active: false })
     this.storeInstruments([fetched])
     return this.listed(fetched)
   }
@@ -216,7 +224,11 @@ export class World {
   async event(id: string): Promise<VenueEvent> {
     const row = this.db.query<EventRow, [string]>("select * from event where id = ?").get(id)
     if (row && this.fresh(row.fetched_at, "event")) return toEvent(row)
-    const fetched = await this.venueOf(id).event(id)
+    const fetched = await this.venueOf(id).event(id).catch((error: unknown) => {
+      if (!row || !(error instanceof NotFoundError)) throw error
+      this.retire(id)
+    })
+    if (!fetched) return toEvent(row!)
     this.db
       .query(
         `insert or replace into event (id, venue, title, resolution_rule, resolve_by, category, instrument_ids, fetched_at)
@@ -402,10 +414,16 @@ export class World {
       }))
   }
 
-  async resolution(id: string): Promise<Resolution | null> {
+  /** The outcome already stored, without asking the venue. */
+  storedResolution(id: string): Resolution | undefined {
     const row = this.db.query<ResolutionRow, [string]>("select * from resolution where instrument_id = ?").get(id)
+    return row ? toResolution(row) : undefined
+  }
+
+  async resolution(id: string): Promise<Resolution | null> {
     // A resolution never changes once stored.
-    if (row) return toResolution(row)
+    const stored = this.storedResolution(id)
+    if (stored) return stored
     const resolution = await this.venueOf(id).resolution(id)
     if (!resolution) return null
     this.db
@@ -484,7 +502,20 @@ export class World {
   }
 
   /** The event's stored outcome instruments, in the order they were first stored. */
-  private outcomesOf(eventId: string) {
+  /**
+   * Venues drop archived markets from their listings. The saved copy still answers (its rules and
+   * outcomes stand), marked as no longer trading and not asked for again until it goes stale.
+   */
+  private retire(eventId?: string, instrumentId?: string) {
+    const at = this.now().getTime()
+    if (eventId) this.db.query("update event set fetched_at = ? where id = ?").run(at, eventId)
+    this.db
+      .query("update instrument set active = 0, fetched_at = ? where id = ? or event_id = ?")
+      .run(at, instrumentId ?? null, eventId ?? null)
+  }
+
+  /** A market's outcomes as stored, without fetching. */
+  outcomesOf(eventId: string) {
     return this.db
       .query<{ id: string; outcome: string | null }, [string]>("select id, outcome from instrument where event_id = ? order by rowid")
       .all(eventId)

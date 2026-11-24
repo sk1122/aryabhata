@@ -1,5 +1,5 @@
 import { groupShape, labelValue, type GroupShape, type Quote } from "@aryabhata/venue-sdk"
-import type { Branch, Listed, MapLink, World } from "@aryabhata/world"
+import { ANGLES, type Branch, type Listed, type MapLink, type World } from "@aryabhata/world"
 import { asOf, price } from "./format"
 import { FnError, type Fn } from "./fn"
 
@@ -206,10 +206,13 @@ export const explored: Fn<ExploredData> = {
   tool: {
     name: "explore_read",
     description:
-      "This chat's exploration: each route with its id, state (open, exploring, explored, ruled out), who explored it, how likely it is, what it would do to a market, and whether it has gone stale. Ends with the open routes ranked by how much resolving them could move a market: start the next wave from the top.",
+      "This chat's exploration: each question, every way of looking into it and every possibility, with its id, state (open, exploring, explored, ruled out), what it came out of, who explored it and whether it was dry. Ends with the ways nobody has gone down, the possibilities ranked by how much they could move a market, and the angles not looked at: the next wave comes from these.",
+
   },
-  async run({ sessionID }, world) {
-    if (!sessionID) throw new FnError("Open a chat first")
+  async run({ sessionID: session }, world) {
+    if (!session) throw new FnError("Open a chat first")
+    // A sub-agent's exploration is the chat's that started it.
+    const sessionID = world.research.chatOf(session)
     const tree = world.research.tree(sessionID)
     const depth = (b: Branch): number => (b.parentId === undefined ? 0 : 1 + depth(tree.find((p) => p.id === b.parentId)!))
     const ordered = walk(tree)
@@ -240,7 +243,13 @@ export const explored: Fn<ExploredData> = {
         b.chance === undefined ? "" : ` chance ${Math.round(b.chance * 100)}%`,
         b.ifProbability === undefined ? "" : `; if it happens ${ifTickers.get(b.id)} → ${Math.round(b.ifProbability * 100)}%`,
       ].join("")
-    const open = tree.filter((b) => b.state === "open").toSorted((a, b) => (value(b) ?? -1) - (value(a) ?? -1))
+    const question = world.research.question(sessionID)
+    const coverage = question ? world.research.coverage(question.id) : undefined
+    const progress = question ? world.research.progress(sessionID, question.id) : undefined
+    const ways = progress?.untouched ?? tree.filter((b) => b.kind === "way" && b.state === "open")
+    const dry = (b: Branch) =>
+      b.kind === "way" && b.state === "explored" && world.views.evidence({ branchId: b.id }).length === 0 && !tree.some((c) => c.parentId === b.id)
+    const open = tree.filter((b) => b.kind === "possibility" && b.state === "open").toSorted((a, b) => (value(b) ?? -1) - (value(a) ?? -1))
     return {
       title: "Explored",
       notice: `${tree.length} possibilities`,
@@ -248,12 +257,24 @@ export const explored: Fn<ExploredData> = {
         ? [
             ...data.branches.map(
               (b) =>
-                `${"  ".repeat(b.depth)}${mark[b.state]} #${b.id} ${b.title}${b.ticker ? ` [${b.ticker}]` : ""}${detail(byId.get(b.id)!)}${b.stale ? " (stale: its market moved)" : ""}${b.reason ? ` — ${b.reason}` : ""}`,
+                `${"  ".repeat(b.depth)}${mark[b.state]} #${b.id} ${byId.get(b.id)!.kind === "possibility" ? "" : `${byId.get(b.id)!.kind}: `}${b.title}${b.ticker ? ` [${b.ticker}]` : ""}${detail(byId.get(b.id)!)}${byId.get(b.id)!.origin ? ` (from: ${byId.get(b.id)!.origin})` : ""}${dry(byId.get(b.id)!) ? " (dry: filed no evidence and opened nothing)" : ""}${b.stale ? " (stale: its market moved)" : ""}${b.reason ? ` — ${b.reason}` : ""}`,
             ),
+            ...(progress ? ["", `Agents sent on "${question!.title}" so far: ${progress.sent}.`] : []),
+            ...(ways.length ? ["", "Ways nobody has finished going down:", ...ways.map((b) => `  #${b.id} ${b.title}`)] : []),
+            ...(question && coverage
+              ? [
+                  "",
+                  `Angles on "${question.title}":`,
+                  ...coverage.entries.map((e) => `  ${e.angle}: ${e.outcome.replace("_", " ")} — ${e.note} (${e.agent})`),
+                  ...(coverage.gaps.length
+                    ? ["Gaps, which say nothing either way:", ...coverage.gaps.map((g) => `  ${g.angle} (${ANGLES[g.angle]}): ${g.why}`)]
+                    : ["Every angle has been looked at."]),
+                ]
+              : []),
             ...(open.length
               ? [
                   "",
-                  "Open routes, most valuable first:",
+                  "Open possibilities, most valuable first:",
                   ...open.map((b) => {
                     const v = value(b)
                     return `  #${b.id} ${b.title}${v === undefined ? " (no chance or if-forecast yet: add them with explore_if to rank it)" : ` — could move ${ifTickers.get(b.id)} by ${Math.round(v * 100)} expected points`}`

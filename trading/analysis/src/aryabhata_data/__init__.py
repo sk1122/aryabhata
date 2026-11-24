@@ -38,6 +38,7 @@ __all__ = [
     "positions",
     "fills",
     "forecasts",
+    "desk_forecasts",
     "evidence",
     "theses",
     "find",
@@ -179,6 +180,13 @@ def forecasts() -> pd.DataFrame:
     frame["created_at"] = _ms(frame["created_at"])
     frame["market_as_of"] = pd.to_datetime(frame["market_as_of"], unit="ms", utc=True)
     return frame
+
+
+def desk_forecasts(ticker: str | None = None) -> pd.DataFrame:
+    """The desk's forecasts: own view, what was recorded, the market price then, why, and how it was worked out."""
+    frame = _frame("select target, own, probability, market_price, rationale, because, method, created_at from desk_forecast order by created_at, id")
+    frame["created_at"] = _ms(frame["created_at"])
+    return frame if ticker is None else frame[frame["target"] == resolve(ticker)].reset_index(drop=True)
 
 
 def evidence() -> pd.DataFrame:

@@ -86,6 +86,9 @@ export interface DeskForecast {
   /** The way the desk is convinced this ticker resolves, when it is convinced; a forecast need not carry one. */
   belief?: "yes" | "no"
   rationale: string
+  /** The evidence or analysis that moved it, and how the number was worked out, so it can be worked out again. */
+  because?: string
+  method?: string
   marketPrice?: number
   marketAsOf?: Date
   sessionID?: string
@@ -150,6 +153,8 @@ export interface MarketScore {
   outcome: 0 | 1
   brier: number
   marketBrier?: number
+  /** The desk's view before it was blended with the market. */
+  own?: number
 }
 
 export interface Record {
@@ -167,6 +172,13 @@ export interface Record {
   bands: { from: number; to: number; count: number; happened: number }[]
   /** Resolved markets where the trader replaced the desk's number, and how often theirs scored better. */
   overrides: { resolved: number; betterThanDesk: number }
+  /**
+   * The desk's own view before blending, against the price at that moment, over resolved markets that have both. The
+   * blend is mostly the market, so only this shows whether the desk knows anything the market does not.
+   */
+  own: { of: number; better: number; brier?: number; marketBrier?: number }
+  /** Markets with a forecast that have not resolved. */
+  open: number
   /** Enough resolved markets (20) for the numbers to mean something. */
   enough: boolean
 }
@@ -274,6 +286,7 @@ export class Views {
     rationale: string
     lean?: "yes" | "no"
     because?: string
+    method?: string
     sessionID?: string
     /** Evidence the market has not reacted to: the own view is recorded unblended until it does (see current). */
     unpriced?: { evidenceId: number; from: number }
@@ -289,8 +302,8 @@ export class Views {
     const blended = blendable ? blend(input.probability, mid!) : input.probability
     const result = this.db
       .query(
-        `insert into desk_forecast (target, probability, own, rationale, market_price, market_as_of, session_id, created_at, lean, because, unpriced, unpriced_from, blend_alt, belief)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into desk_forecast (target, probability, own, rationale, market_price, market_as_of, session_id, created_at, lean, because, unpriced, unpriced_from, blend_alt, belief, method)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.target,
@@ -307,6 +320,7 @@ export class Views {
         input.unpriced?.from ?? null,
         blendable ? blend(input.probability, mid!, ALT_MARKET_WEIGHT) : null,
         input.belief ?? null,
+        input.method?.trim() || null,
       )
     return this.deskForecasts().find((f) => f.id === Number(result.lastInsertRowid))!
   }
@@ -615,6 +629,7 @@ export class Views {
     const withMarket = scored.filter((s) => s.marketBrier !== undefined)
     const markets = await this.marketScores()
     const priced = markets.filter((m) => m.marketBrier !== undefined)
+    const own = markets.flatMap((m) => (m.own === undefined || m.marketBrier === undefined ? [] : [{ own: m.own, outcome: m.outcome, marketBrier: m.marketBrier }]))
     return {
       scored,
       pending: forecasts.length - scored.length,
@@ -636,17 +651,44 @@ export class Views {
         }
       }),
       overrides: await this.overrides(),
+      own: {
+        of: own.length,
+        better: own.filter((m) => (m.own - m.outcome) ** 2 < m.marketBrier).length,
+        brier: mean(own.map((m) => (m.own - m.outcome) ** 2)),
+        marketBrier: mean(own.map((m) => m.marketBrier)),
+      },
+      open: this.targets().length - markets.length,
       enough: markets.length >= ENOUGH,
     }
   }
 
+  private targets() {
+    return [...new Set([...this.forecasts().map((f) => f.target), ...this.deskForecasts().map((f) => f.target)])]
+  }
+
+  /**
+   * Stores the outcome of every forecast market that has resolved since the last look, and says how many did. Run as
+   * time passes, so outcomes are kept even if nobody opens the record before the venue drops the market.
+   */
+  async settle() {
+    const waiting = this.targets().filter((target) => !target.startsWith("user:") && !this.world.storedResolution(target))
+    const found = []
+    // One at a time: there is no hurry, and the venue limits how fast it is read.
+    for (const target of waiting) found.push(await this.world.resolution(target).catch(() => null))
+    return found.filter(Boolean).length
+  }
+
+  private resolvedAt(target: string) {
+    return target.startsWith("user:") ? undefined : this.world.storedResolution(target)?.resolvedAt
+  }
+
   /** Every resolved market with a forecast, scored on the forecast that stood last. */
   private async marketScores(): Promise<MarketScore[]> {
-    const targets = new Set([...this.forecasts().map((f) => f.target), ...this.deskForecasts().map((f) => f.target)])
     const scores = await Promise.all(
-      [...targets].map(async (target): Promise<MarketScore[]> => {
+      this.targets().map(async (target): Promise<MarketScore[]> => {
         const outcome = await this.outcome(target)
-        const forecast = this.forecastOf(target)
+        // What stood when the event resolved, as it was recorded: a later number, or the price it lapsed to, doesn't count.
+        const forecast = outcome === undefined ? undefined : this.forecastOf(target, this.resolvedAt(target) ?? this.now())
         if (outcome === undefined || !forecast) return []
         return [
           {
@@ -657,6 +699,7 @@ export class Views {
             outcome,
             brier: (forecast.probability - outcome) ** 2,
             marketBrier: forecast.marketPrice === undefined ? undefined : (forecast.marketPrice - outcome) ** 2,
+            own: forecast.own,
           },
         ]
       }),
@@ -684,7 +727,8 @@ export class Views {
       return event?.outcome ? (event.outcome === "yes" ? 1 : 0) : undefined
     }
     const resolution = await this.world.resolution(target).catch(() => null)
-    return resolution ? (resolution.payout >= 0.5 ? 1 : 0) : undefined
+    // A void or split payout says nothing about who was right.
+    return resolution?.payout === 1 ? 1 : resolution?.payout === 0 ? 0 : undefined
   }
 
   // ----- files -----
@@ -961,6 +1005,8 @@ interface DeskForecastRow {
   unpriced_from: number | null
   blend_alt: number | null
   belief: string | null
+  because: string | null
+  method: string | null
   rationale: string
   market_price: number | null
   market_as_of: number | null
@@ -1047,6 +1093,8 @@ function toDeskForecast(row: DeskForecastRow): DeskForecast {
     blendAlt: row.blend_alt ?? undefined,
     belief: row.belief === "yes" || row.belief === "no" ? row.belief : undefined,
     rationale: row.rationale,
+    because: row.because ?? undefined,
+    method: row.method ?? undefined,
     marketPrice: row.market_price ?? undefined,
     marketAsOf: row.market_as_of === null ? undefined : new Date(row.market_as_of),
     sessionID: row.session_id ?? undefined,
