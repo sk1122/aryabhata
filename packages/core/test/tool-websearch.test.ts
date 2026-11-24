@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import type { HttpClientError } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
@@ -344,22 +345,46 @@ describe("WebSearchTool registration", () => {
       const tools = yield* fixture.registry.snapshot()
       yield* Effect.forEach(["first", "cooling"], (query) =>
         Effect.gen(function* () {
-          const error = yield* tools
+          const running = yield* tools
             .execute({
               sessionID,
               ...toolIdentity,
               call: { type: "tool-call", id: `call-${query}`, name: "websearch", input: { query } },
             })
-            .pipe(Effect.flip)
-          expect(toSessionError(error)).toEqual({
-            type: "tool.execution",
-            message: "Web search rate limited (HTTP 429)",
-          })
+            .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+          yield* TestClock.adjust("1 minute")
+          yield* TestClock.adjust("1 minute")
+          const error = yield* Fiber.join(running)
+          expect(toSessionError(error)).toEqual({ type: "tool.execution", message: WebSearchTool.ALL_LIMITED })
           expect(error.metadata).toMatchObject({ provider: expect.stringMatching(/^(exa|parallel)$/) })
         }),
       )
-      expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
+      // Both providers for the first search, then both again after each of its two waits; the second search finds
+      // them resting and only asks after its waits.
+      expect(fixture.events.filter((event) => event === "query")).toHaveLength(10)
       expect(fixture.formRequests).toEqual([])
+    }),
+  )
+
+  it.effect("waits for a limited provider to come back instead of failing at once", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      yield* fixture.websearch.select("random")
+      fixture.error = TestWebSearch.httpError()
+      const tools = yield* fixture.registry.snapshot()
+      const running = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-waits", name: "websearch", input: { query: "brent" } },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      fixture.error = undefined
+      yield* TestClock.adjust("30 seconds")
+      expect((yield* Fiber.join(running)).output).toEqual([
+        { url: "https://example.com", title: "Search results", content: "search results" },
+      ])
     }),
   )
 

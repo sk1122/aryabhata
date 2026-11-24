@@ -16,11 +16,12 @@ const McpInput = Schema.Struct({
 
 const McpOutput = Schema.Struct({
   content: Schema.Array(Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })),
+  isError: Schema.Boolean.pipe(Schema.optional),
 })
 
 const SearchResponse = Schema.fromJsonString(
   Schema.Struct({
-    success: Schema.Boolean,
+    success: Schema.Literal(true),
     data: Schema.Struct({
       web: Schema.Array(
         Schema.Struct({
@@ -57,14 +58,23 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
           )
           const content = result?.content.find((item) => item.text)
           const response = content ? Option.getOrUndefined(decodeSearchResponse(content.text)) : undefined
-          return (
-            response?.data.web.map((item) => ({
-              url: item.url,
-              ...(item.title ? { title: item.title } : {}),
-              ...(item.description ? { content: item.description } : {}),
-              time: {},
-            })) ?? []
-          )
+          // Firecrawl refuses keyless use, or a spent quota, with HTTP 200 and a message in place of results. Read as
+          // an empty list it looks like a search that found nothing, and the session stays on this provider.
+          if (result?.isError || !response) {
+            const reason = content?.text.split("\n")[0]?.slice(0, 200) ?? "empty reply"
+            return yield* Effect.fail(
+              new WebSearchProvider.Exhausted(
+                `Web search is unavailable: Firecrawl answered "${reason}". This is not a search that found nothing.`,
+                /keyless/i.test(reason) ? 6 * 60 * 60 * 1000 : 5 * 60 * 1000,
+              ),
+            )
+          }
+          return response.data.web.map((item) => ({
+            url: item.url,
+            ...(item.title ? { title: item.title } : {}),
+            ...(item.description ? { content: item.description } : {}),
+            time: {},
+          }))
         }),
     })
   }),

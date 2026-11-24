@@ -6,6 +6,8 @@ import type { Transform } from "./registration.js"
 export interface WebSearchDefinition {
   readonly id: string
   readonly name: string
+  /** Whether the user has connected their own key. Connected providers are used before keyless ones. */
+  readonly connected?: () => Effect.Effect<boolean, unknown>
   readonly execute: (input: WebSearch.ProviderInput) => Effect.Effect<readonly WebSearch.Result[], unknown>
 }
 

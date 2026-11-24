@@ -475,6 +475,26 @@ describe("SubagentTool", () => {
           })
           const fallbackChild = yield* sessions.get(outputSessionID(fallback.metadata))
           expect(fallbackChild).toMatchObject({ parentID: parent.id, model: parentModel })
+
+          // A parent with no model of its own runs on its agent's; its children do too, not on the global default.
+          yield* Agent.Service.use((agents) =>
+            agents.transform((editor) => editor.update(toolIdentity.agent, (agent) => (agent.model = overrideModel))),
+          ).pipe(Effect.provide(locations.get(location)))
+          const modelless = yield* sessions.create({ location, agent: toolIdentity.agent })
+          const inherited = yield* executeTool(registry, {
+            sessionID: modelless.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-subagent-agent-model",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "fallback", prompt: "fallback" },
+            },
+          })
+          expect((yield* sessions.get(outputSessionID(inherited.metadata))).model).toMatchObject({
+            providerID: overrideModel.providerID,
+            id: overrideModel.id,
+          })
         }),
       ),
     ),

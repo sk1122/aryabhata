@@ -34,6 +34,8 @@ export const Selection = Schema.Union([ID, Schema.Literal("random"), Schema.Lite
 export type Selection = typeof Selection.Type
 
 export interface ProviderImplementation extends Provider {
+  /** Whether the user has connected their own key. Random selection uses these before keyless providers. */
+  readonly connected?: () => Effect.Effect<boolean, unknown>
   readonly execute: (input: ProviderInput) => Effect.Effect<readonly Result[], unknown>
 }
 
@@ -51,6 +53,8 @@ export class DisabledError extends Schema.TaggedError<DisabledError>()("WebSearc
 export class RequestError extends Schema.TaggedError<RequestError>()("WebSearch.Request", {
   providerID: ID,
   cause: Schema.Defect(),
+  /** Set when every provider is resting after a limit: how long until the first one is back. */
+  retryAfterMs: Schema.optional(Schema.Number),
 }) {}
 
 export type Error = ProviderRequiredError | ProviderNotFoundError | DisabledError | RequestError
@@ -141,16 +145,18 @@ const layer = Layer.effect(
       return Option.getOrUndefined(decoded)
     })
 
-    const randomProvider = (now: number, affinity: { provider?: ID }, attempted?: Set<ID>) => {
+    const randomProvider = (now: number, affinity: { provider?: ID }, connected: Set<ID>, attempted?: Set<ID>) => {
       const providers = state.get().providers
       cooldowns.forEach((cooldown, id) => {
         if (cooldown.until <= now || !providers.has(id)) cooldowns.delete(id)
       })
-      const current = affinity.provider === undefined ? undefined : providers.get(affinity.provider)
-      if (current && !cooldowns.has(current.id) && !attempted?.has(current.id)) return current
-      const available = Array.from(providers.values()).filter(
+      const usable = Array.from(providers.values()).filter(
         (provider) => !cooldowns.has(provider.id) && !attempted?.has(provider.id),
       )
+      const keyed = usable.filter((provider) => connected.has(provider.id))
+      const available = keyed.length ? keyed : usable
+      const current = available.find((provider) => provider.id === affinity.provider)
+      if (current) return current
       const provider = available[Math.floor(Math.random() * available.length)]
       if (provider) affinity.provider = provider.id
       return provider
@@ -190,9 +196,16 @@ const layer = Layer.effect(
         if (!provider) return yield* new ProviderRequiredError()
         // Keep the cell for this query so deletion/movement cannot reinsert an in-flight session's entry.
         const affinity = preferred.get(options?.sessionID) ?? { provider: undefined }
+        const connected = new Set(
+          choice === "random"
+            ? yield* Effect.filter(Array.from(state.get().providers.values()), (item) =>
+                item.connected ? item.connected().pipe(Effect.orElseSucceed(() => false)) : Effect.succeed(false),
+              ).pipe(Effect.map((items) => items.map((item) => item.id)))
+            : [],
+        )
         if (choice === "random") {
           preferred.set(options?.sessionID, affinity)
-          provider = randomProvider(yield* Clock.currentTimeMillis, affinity) ?? provider
+          provider = randomProvider(yield* Clock.currentTimeMillis, affinity, connected) ?? provider
         }
         const attempted = new Set<ID>()
         while (true) {
@@ -207,15 +220,23 @@ const layer = Layer.effect(
             const cause = result.failure
             const error = new RequestError({ providerID: provider.id, cause })
             const exhausted = cause instanceof WebSearchProvider.Exhausted
-            const limited = HttpClientError.isHttpClientError(cause) && cause.response?.status === 429
+            // 402: the account is out of credit.
+            const limited =
+              HttpClientError.isHttpClientError(cause) && [402, 429].includes(cause.response?.status ?? 0)
             if (choice !== "random" || !(limited || exhausted)) return yield* error
             const now = yield* Clock.currentTimeMillis
             const wait = exhausted ? cause.retryAfterMs : cooldownMillis(limited ? cause.response?.headers["retry-after"] : undefined, now)
             cooldown = { until: now + wait, error }
             cooldowns.set(provider.id, cooldown)
           }
-          provider = randomProvider(yield* Clock.currentTimeMillis, affinity, attempted)
-          if (!provider) return yield* cooldown.error
+          const now = yield* Clock.currentTimeMillis
+          provider = randomProvider(now, affinity, connected, attempted)
+          if (!provider)
+            return yield* new RequestError({
+              providerID: cooldown.error.providerID,
+              cause: cooldown.error.cause,
+              retryAfterMs: Math.max(0, Math.min(...Array.from(cooldowns.values(), (item) => item.until)) - now),
+            })
         }
       }),
     })

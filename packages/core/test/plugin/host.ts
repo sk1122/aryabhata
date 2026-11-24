@@ -479,6 +479,7 @@ export function webSearchHost(websearch: WebSearch.Interface): Plugin.Context["w
             editor.add({
               id: WebSearch.ID.make(definition.id),
               name: definition.name,
+              connected: definition.connected,
               execute: definition.execute,
             }),
           default: {

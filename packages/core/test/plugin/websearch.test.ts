@@ -287,6 +287,55 @@ describe("built-in web search providers", () => {
     }),
   )
 
+  ;[
+    { name: "refuses keyless use", text: "Anonymous keyless access is unavailable for this request.\n\nFix: ...", isError: true },
+    { name: "sends something unreadable", text: "Service busy" },
+    { name: "reports that the search failed", text: JSON.stringify({ success: false, data: { web: [] } }) },
+  ].forEach((reply) =>
+    it.effect(`moves to another provider when Firecrawl ${reply.name}, rather than finding nothing`, () =>
+      Effect.gen(function* () {
+        resetWebSearchFixture(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: reply.text }], isError: reply.isError } })}\n\n`,
+        )
+        const integrations = yield* Integration.Service
+        const websearch = yield* WebSearch.Service
+        yield* WebSearchFirecrawl.Plugin.effect(
+          host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+        )
+        const error = yield* websearch
+          .query({ query: "brent", providerID: WebSearch.ID.make("firecrawl") })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(WebSearch.RequestError)
+        expect(String((error as WebSearch.RequestError).cause)).toContain("not a search that found nothing")
+
+        yield* webSearchHost(websearch).transform((editor) =>
+          editor.add({
+            id: "backup",
+            name: "Backup",
+            execute: () => Effect.succeed([{ url: "https://example.com", time: {} }]),
+          }),
+        )
+        yield* websearch.select("random")
+        for (const query of ["one", "two", "three", "four"])
+          expect((yield* websearch.query({ query })).providerID).toBe(WebSearch.ID.make("backup"))
+      }),
+    ),
+  )
+
+  it.effect("still returns an empty list when a Firecrawl search truly finds nothing", () =>
+    Effect.gen(function* () {
+      resetWebSearchFixture(
+        `data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ success: true, data: { web: [] } }) }] } })}\n\n`,
+      )
+      const integrations = yield* Integration.Service
+      const websearch = yield* WebSearch.Service
+      yield* WebSearchFirecrawl.Plugin.effect(
+        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+      )
+      expect((yield* websearch.query({ query: "zzz", providerID: WebSearch.ID.make("firecrawl") })).results).toEqual([])
+    }),
+  )
+
   it.effect("registers TinyFish with keyless and keyed MCP search access", () =>
     Effect.gen(function* () {
       resetWebSearchFixture(

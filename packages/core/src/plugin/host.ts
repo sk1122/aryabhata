@@ -533,6 +533,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
               editor.add({
                 id: WebSearch.ID.make(definition.id),
                 name: definition.name,
+                connected: definition.connected,
                 execute: definition.execute,
               }),
             default: {

@@ -168,7 +168,15 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              // A session that takes its model from its agent has none of its own. Its children would then run on
+              // the global default, so they inherit the parent agent's model while it is available.
+              const inherited = parent.model ?? (yield* agents.select(parent.agent)).info?.model
+              const available =
+                parent.model !== undefined ||
+                (yield* models.available()).some(
+                  (model) => model.providerID === inherited?.providerID && model.id === inherited.id,
+                )
+              const model = override ?? agent.model ?? (available ? inherited : undefined)
               const child =
                 existing ??
                 (yield* sessions

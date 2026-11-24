@@ -46,6 +46,7 @@ export const register = Effect.fn("WebSearchProvider.register")(function* (
     editor.add({
       id: provider.id,
       name: provider.name,
+      connected: () => ctx.integration.connection.active(provider.id).pipe(Effect.map((item) => item !== undefined)),
       execute: (input) =>
         Effect.gen(function* () {
           const connection = yield* ctx.integration.connection.active(provider.id)

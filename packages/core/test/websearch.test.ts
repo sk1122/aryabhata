@@ -167,6 +167,33 @@ describe("WebSearch", () => {
     }),
   )
 
+  it.effect("uses a provider connected with the user's key before keyless ones, and falls back when it is limited", () =>
+    Effect.gen(function* () {
+      yield* register("exa")
+      yield* register("tinyfish")
+      const websearch = yield* WebSearch.Service
+      yield* websearch.select("random")
+      yield* websearch.query({ query: "before" }, { sessionID: firstSession })
+      const failure: { cause?: unknown } = {}
+      yield* websearch.transform((editor) =>
+        editor.add({
+          id: WebSearch.ID.make("parallel"),
+          name: "Parallel",
+          connected: () => Effect.succeed(true),
+          execute: () =>
+            Effect.suspend(() => (failure.cause ? Effect.fail(failure.cause) : Effect.succeed([{ url: "https://p.example.com", time: {} }]))),
+        }),
+      )
+      for (const sessionID of [firstSession, secondSession])
+        expect(String((yield* websearch.query({ query: "after" }, { sessionID })).providerID)).toBe("parallel")
+      failure.cause = TestWebSearch.httpError()
+      expect(String((yield* websearch.query({ query: "limited" }, { sessionID: firstSession })).providerID)).not.toBe("parallel")
+      failure.cause = undefined
+      yield* TestClock.adjust("61 seconds")
+      expect(String((yield* websearch.query({ query: "back" }, { sessionID: firstSession })).providerID)).toBe("parallel")
+    }),
+  )
+
   it.effect("preserves persisted random selection and keeps its provider", () =>
     Effect.gen(function* () {
       yield* register("exa")

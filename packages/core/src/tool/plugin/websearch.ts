@@ -13,7 +13,12 @@ import { WebSearch } from "../../websearch.js"
 
 export const name = "websearch"
 export const NO_RESULTS = "No search results found. Please try a different query."
+export const ALL_LIMITED =
+  "Web search did not run: every search provider is at its limit. This is not a search that found nothing; report the point as not searched."
 const providerSelectionLock = Semaphore.makeUnsafe(1)
+/** The longest wait for a limited provider to come back, and how many times one search waits. */
+const MAX_WAIT_MS = 60_000
+const MAX_WAITS = 2
 const httpErrors = new Map([
   [429, "Web search rate limited (HTTP 429)"],
   [401, "Web search authentication failed (HTTP 401)"],
@@ -61,14 +66,24 @@ export const Plugin = {
                 metadata: input,
                 ...Permission.invocation(context),
               })
-              const search = (providerID?: WebSearch.ID) =>
-                websearch.query(
-                  { ...input, providerID },
-                  {
-                    sessionID: context.sessionID,
-                    onProvider: (provider) => context.progress({ provider: provider.id }),
-                  },
-                )
+              // Agents search in parallel and use up the free allowances together. A search that fails at once
+              // is read as a gap in the evidence, so it waits for the first provider to come back.
+              const search = (providerID?: WebSearch.ID, waits = 0): ReturnType<typeof websearch.query> =>
+                websearch
+                  .query(
+                    { ...input, providerID },
+                    {
+                      sessionID: context.sessionID,
+                      onProvider: (provider) => context.progress({ provider: provider.id }),
+                    },
+                  )
+                  .pipe(
+                    Effect.catchTag("WebSearch.Request", (error) =>
+                      error.retryAfterMs === undefined || error.retryAfterMs > MAX_WAIT_MS || waits >= MAX_WAITS
+                        ? Effect.fail(error)
+                        : Effect.sleep(error.retryAfterMs).pipe(Effect.andThen(search(providerID, waits + 1))),
+                    ),
+                  )
               const result = yield* search().pipe(
                 Effect.catchTag("WebSearch.ProviderRequired", () => {
                   return providerSelectionLock
@@ -113,6 +128,12 @@ export const Plugin = {
               Effect.mapError((error) => {
                 const fallback = `Unable to search the web for ${input.query}`
                 if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
+                if (error.retryAfterMs !== undefined)
+                  return new ToolFailure({
+                    message: ALL_LIMITED,
+                    error,
+                    metadata: { provider: error.providerID },
+                  })
                 const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
                 return new ToolFailure({
                   message:
