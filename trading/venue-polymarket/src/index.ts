@@ -375,6 +375,12 @@ function terms(market: GammaMarket, event?: GammaEvent) {
     minOrderSize: market.orderMinSize,
     feesEnabled: market.feesEnabled,
     feeSchedule: market.feeSchedule,
+    // A market nobody has traded comes with no volume at all.
+    tradedUsd: number(market.volumeNum ?? market.volume) ?? 0,
+    listedAt: market.startDate,
+    makerRewardUsd: market.clobRewards
+      ?.filter((r) => Date.parse(r.startDate) <= Date.now() && Date.parse(r.endDate) >= Date.now())
+      .reduce((sum, r) => sum + r.rewardsDailyRate, 0),
   }
 }
 
@@ -436,6 +442,10 @@ interface GammaMarket {
   feeSchedule?: unknown
   events?: GammaEvent[]
   oneDayPriceChange?: number
+  volume?: number | string
+  volumeNum?: number
+  startDate?: string
+  clobRewards?: { rewardsDailyRate: number; startDate: string; endDate: string }[]
 }
 
 interface GammaEvent {

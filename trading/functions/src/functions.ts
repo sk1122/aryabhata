@@ -5,7 +5,7 @@ import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
 import { downsample, fill } from "./math"
 import { buy, paper, risk, sell } from "./paper"
-import { cardText, event, explored, filtersOf, groupCard, map, questionOf, shown, type GroupCard } from "./research"
+import { cardText, event, explored, filtersOf, groupCard, map, questionOf, shown, tradedOf, type GroupCard } from "./research"
 import { claim, custom, deskHistory, evidence, forecast, record, thesis, view } from "./views"
 
 export interface SearchData {
@@ -147,6 +147,7 @@ export const market: Fn<MarketData> = {
         // Every agent looking at a market reads this, so a repeat question starts from what the desk last worked out.
         ...(world.views.deskForecasts(instrument.id).length ? [deskHistory(world.views.deskForecasts(instrument.id))] : []),
         `Ends ${data.endDate ?? "unknown"}.${data.category ? ` Category: ${data.category}.` : ""}${data.fees ? ` Fees: ${data.fees} (per share = ${fee?.rate} × (price × (1 − price))${(fee?.exponent ?? 1) === 1 ? "" : `^${fee?.exponent}`}; use trade_math).` : ""}`,
+        ...liquidityLines(terms),
         `Other outcomes: ${siblings
           .filter((s) => s.ticker !== data.ticker)
           .map((s) => `${s.ticker} ${price(s.mid)}`)
@@ -158,6 +159,27 @@ export const market: Fn<MarketData> = {
       data,
     }
   },
+}
+
+/** How much of a price is people's money: what has traded, and whether makers are paid to quote. */
+export function liquidityLines(terms: Record<string, unknown>) {
+  const traded = tradedOf(terms)
+  const reward = typeof terms.makerRewardUsd === "number" && terms.makerRewardUsd > 0 ? terms.makerRewardUsd : undefined
+  const text = [
+    traded === undefined ? "" : traded === 0 ? "Nothing has traded in this market yet." : `${usd(traded)} traded in this market since it was listed.`,
+    reward ? `The venue pays makers $${reward} a day to quote it, so resting size may be for the reward rather than a view.` : "",
+  ].filter(Boolean)
+  return text.length ? [text.join(" ")] : []
+}
+
+/** A new market is listed at 50¢ before anyone trades: that point is not a price, nor the move away from it a move. */
+export function openingNote(terms: Record<string, unknown>, candles: { time: Date; close: number }[]) {
+  const listed = typeof terms.listedAt === "string" ? new Date(terms.listedAt) : undefined
+  const first = candles[0]
+  if (!first || !listed || Number.isNaN(listed.getTime()) || first.time.getTime() - listed.getTime() > 86_400_000) return ""
+  const from = candles.find((c) => Math.abs(c.close - 0.5) > 0.02)
+  if (Math.abs(first.close - 0.5) > 0.02 || !from) return ` Listed ${asOf(listed)}.`
+  return ` Listed ${asOf(listed)}. The opening ${price(first.close)} may be the placeholder a new market starts at, not a traded price: measure moves from a later point, such as ${price(from.close)} at ${asOf(from.time)}.`
 }
 
 const RANGES: Record<string, { ms: number; interval: Interval }> = {
@@ -216,7 +238,7 @@ export const chart: Fn<ChartData> = {
       text:
         candles.length === 0
           ? `${data.ticker} has no price history over ${range}.`
-          : `${data.ticker} price over ${range} (${candles.length} points, last at ${asOf(data.asOf)}): open ${price(data.open)}, last ${price(data.last)}, high ${price(data.high)}, low ${price(data.low)}, change ${change}.`,
+          : `${data.ticker} price over ${range} (${candles.length} points, last at ${asOf(data.asOf)}): open ${price(data.open)}, last ${price(data.last)}, high ${price(data.high)}, low ${price(data.low)}, change ${change}.${openingNote(instrument.terms, candles)}`,
       data,
     }
   },
@@ -278,6 +300,7 @@ export const book: Fn<BookData> = {
         `${data.ticker} order book as of ${asOf(depth.asOf)} (${depth.source}): best bid ${price(bestBid)}, best ask ${price(bestAsk)}, spread ${cents(data.spread)}.`,
         `Top bids: ${data.bids.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
         `Top asks: ${data.asks.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
+        ...liquidityLines(instrument.terms),
         ...(size ? [fillLine("Buy", data.buy) + ".", fillLine("Sell", data.sell) + "."] : []),
       ].join("\n"),
       data,

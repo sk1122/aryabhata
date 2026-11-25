@@ -12,6 +12,8 @@ export interface GroupRow {
   active: boolean
   /** Still trading: marked active and with a live order book now. A flag can lag a resolution by hours. */
   trading: boolean
+  /** Dollars traded in this market alone, when the venue says. */
+  tradedUsd?: number
 }
 
 /** Related markets laid out the way they are read: by date, by value, or as options. */
@@ -44,6 +46,7 @@ export async function groupCard(
       mid: mids.get(m.instrument.id),
       endDate: typeof m.instrument.terms.endDate === "string" ? m.instrument.terms.endDate : undefined,
       active: m.instrument.active,
+      tradedUsd: tradedOf(m.instrument.terms),
       trading: m.instrument.active && booked.has(m.instrument.id),
     }),
   )
@@ -78,12 +81,15 @@ export function shown<C extends GroupCard>(card: C, closed: boolean) {
 /** A market's question: the venue's, or its name without the outcome. */
 export const questionOf = (instrument: Listed) => String(instrument.terms.question ?? instrument.name.replace(/\s+—\s+[^—]+$/, ""))
 
+/** Dollars traded in this one market, when the venue says. */
+export const tradedOf = (terms: Record<string, unknown>) => (typeof terms.tradedUsd === "number" ? terms.tradedUsd : undefined)
+
 /** How a card reads as text for the agent. */
 export function cardText(card: GroupCard) {
   const tags = card.tags.length ? `  [${card.tags.slice(0, 5).join(", ")}]` : ""
   if (card.rows.length === 1) return `${card.rows[0]!.ticker}  YES ${price(card.rows[0]!.mid)}  ${card.title}${tags}`
   const kind = { dates: "a ladder over dates", numbers: "a ladder over values", options: card.exclusive ? "options, exactly one resolves YES" : "separate markets" }[card.shape]
-  return [`${card.title} (${kind}${card.volume ? `, $${compact(card.volume)} traded` : ""})${tags}:`, ...card.rows.map((r) => `  ${price(r.mid).padStart(6)}  ${r.label}  [${r.ticker}]`)].join("\n")
+  return [`${card.title} (${kind}${card.volume ? `, $${compact(card.volume)} traded` : ""})${tags}:`, ...card.rows.map((r) => `  ${price(r.mid).padStart(6)}  ${r.label}${r.tradedUsd === undefined ? "" : `, $${compact(r.tradedUsd)} traded`}  [${r.ticker}]`)].join("\n")
 }
 
 export interface EventCardData extends GroupCard {

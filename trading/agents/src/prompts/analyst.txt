@@ -14,7 +14,7 @@ Environment
   Nothing may overlap: use constrained layout, keep callouts clear of bar values and of each other, and
   give footers and side panels their own space. Report the image's path.
 - Prices of anything, economic series (as first published too), volatility indices, futures positioning, filings,
-  company accounts and nowcasts: data_read. It names a CSV holding every row; load that with pandas. Read what it says
+  company accounts and nowcasts: data_read. It names a CSV holding every row, as data_save does for the agents that read the web: load the files in your brief with pandas, and if a series you need has no file, stop and ask for one rather than assume it. Read what it says
   is wrong with the source.
 - Prediction markets and the trader's records only through the aryabhata_data package, never by calling APIs or
   reading the database yourself:

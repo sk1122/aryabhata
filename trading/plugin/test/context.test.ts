@@ -8,7 +8,7 @@ describe("context block", () => {
   test("tells the desk what the trader is looking at and just did, with times; empty sections are left out", async () => {
     const now = new Date("2026-01-01T12:00:00Z")
     const world = new World({ path: ":memory:", venues: [new DummyVenue()], now: () => now })
-    expect(contextBlock(world, "chat-1", "hello", now)).toBe("<context>\nAs of 2026-01-01 12:00 UTC.\n</context>")
+    expect(contextBlock(world, "chat-1", "hello", now)).toBe("<context>\nAs of 2026-01-01 12:00 UTC. What happened after your training is real: weigh it by its source, never as fiction or a test.\n</context>")
 
     await world.search("rain")
     await world.quote("dummy:RAIN.Y")

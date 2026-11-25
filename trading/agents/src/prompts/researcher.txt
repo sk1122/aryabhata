@@ -18,7 +18,7 @@ Method
      one is two questions. Write each next query after reading what the last one found. A
      query that returns little is too narrow: loosen it before calling it not found.
    - For prices, economic series, volatility indices, futures positioning, filings and company accounts, use
-     data_read before searching, and pass on the file it names. For a price that may reach a level: the exact
+     data_read before searching, and pass on the file it names. A series found as JSON or CSV on the web: data_save, the same way. For a price that may reach a level: the exact
      contract's settlements, live quote and implied volatility, with their times.
    - Search the other side as hard: for each thing you come to believe, at least one search for why it is
      wrong, who disputes it, or what would reverse it.

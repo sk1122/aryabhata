@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { dataCsv, dataText, DATA_KINDS, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, type Result, runCommand, sums, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
+import { dataCsv, dataText, DATA_KINDS, type DataTable, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, readWebData, type Result, runCommand, sums, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
 import { cancelOrder, openOrders, placeOrder, reconnect, walletStatus } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { ANGLES, takerFee, type Angle, type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
@@ -30,6 +30,7 @@ const STEP_TOOLS: Record<string, "search" | "fetch" | "evidence"> = {
   websearch: "search",
   webfetch: "fetch",
   data_read: "fetch",
+  data_save: "fetch",
   evidence_add: "evidence",
 }
 
@@ -572,6 +573,13 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         },
         "evidence",
       )
+      // Named by what it holds, so a file an analyst or a piece of evidence points at never changes.
+      const keep = async (table: DataTable, name: string) => {
+        const body = dataCsv(table)
+        const file = path.join(global.data, "data", `${slugify(name)}-${createHash("sha256").update(body).digest("hex").slice(0, 8)}.csv`)
+        await Bun.write(file, body)
+        return file
+      }
       write(
         "data_read",
         [
@@ -596,11 +604,19 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           if (asOf && !(asOf.getTime() <= Date.now())) throw new Error("as_of is a past date, such as 2026-09-01")
           if (input.days != null && !(input.days > 0)) throw new Error("days is above 0")
           const table = await readData({ kind: input.kind, query: input.query, item: input.item ?? undefined, days: input.days ?? undefined, interval: input.interval ?? undefined, asOf })
-          const body = dataCsv(table)
-          // Named by what it holds, so a file an analyst or a piece of evidence points at never changes.
-          const file = path.join(global.data, "data", `${slugify(`${input.kind}-${input.query}`)}-${createHash("sha256").update(body).digest("hex").slice(0, 8)}.csv`)
-          await Bun.write(file, body)
-          return dataText(table, file)
+          return dataText(table, await keep(table, `${input.kind}-${input.query}`))
+        },
+      )
+      write(
+        "data_save",
+        "Keep a web address that answers with JSON or CSV (an index's history, an API, an archived copy of one) as a file the analyst can load, whole. Use it instead of copying figures into a brief; pass on the file it names. Not for web pages.",
+        Schema.Struct({
+          url: Schema.String.annotate({ description: "https address of the JSON or CSV itself" }),
+          item: Schema.optional(Schema.NullOr(Schema.String.annotate({ description: "Where the rows are when the JSON holds several lists, such as data.prices; defaults to the longest" }))),
+        }),
+        async (input) => {
+          const table = await readWebData({ url: input.url, item: input.item ?? undefined })
+          return dataText(table, await keep(table, new URL(input.url).host))
         },
       )
       write(
@@ -1231,7 +1247,7 @@ export function routeOf(description: string) {
 function stepText(tool: string, input: unknown) {
   const value = (input ?? {}) as { query?: string; url?: string; summary?: string }
   if (tool === "evidence_add") return value.summary ?? "filed evidence"
-  if (tool === "webfetch") return `read ${value.url ?? "a page"}`
+  if (tool === "webfetch" || tool === "data_save") return `read ${value.url ?? "a page"}`
   return `searched "${value.query ?? ""}"`
 }
 

@@ -18,7 +18,7 @@ export interface DataRequest {
   asOf?: Date
 }
 
-type Cell = string | number | null
+export type Cell = string | number | null
 
 export interface DataTable {
   title: string

@@ -37,7 +37,7 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
     .slice(0, 6)
 
   const sections = [
-    `As of ${stamp(now)}.`,
+    `As of ${stamp(now)}. What happened after your training is real: weigh it by its source, never as fiction or a test.`,
     note,
     focus &&
       [
