@@ -63,7 +63,8 @@ export function FindMarkets(props: {
     if (!query.trim()) return
     setStore({ searching: true, error: "", selected: 0, expanded: [] })
     const found = await props.search(query.trim()).then(
-      (data) => data.groups,
+      // A server started before an update sends events without tags.
+      (data) => data.groups.map((group) => ({ ...group, tags: group.tags ?? [] })),
       (cause: unknown) => {
         setStore("error", cause instanceof Error ? cause.message : String(cause))
         return [] as Group[]

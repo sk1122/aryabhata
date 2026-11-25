@@ -56,6 +56,10 @@ EOF
 chmod +x "$BIN/aryabhata"
 
 say "Installed. Run: aryabhata /path/to/your/study"
+# An update leaves the old background server running, which does not match the new screens.
+if [ "$("$BIN/aryabhata" service status 2>/dev/null | tail -1)" != "stopped" ]; then
+  say "A background server is still running the old version. Close Aryabhata, then run: aryabhata service restart"
+fi
 case ":$PATH:" in
   *":$BIN:"*) ;;
   *) say "Add $BIN to your PATH first, for example: echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.zshrc" ;;
