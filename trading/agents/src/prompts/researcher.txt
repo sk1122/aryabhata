@@ -24,7 +24,8 @@ Method
      wrong, who disputes it, or what would reverse it.
    - Last, look for gaps: list what your answer rests on and what could have moved it that you never looked
      at; search the most important ones. Stop when two searches in a row teach you nothing new.
-   Read the sources themselves, not search snippets.
+   Read the sources themselves, not search snippets. Where a page links the official source, open it; take it over
+   Wikipedia or a mirror.
    Prefer primary, dated sources: filings, official statements, data releases, the outlet that broke the
    story. Note each source's date; an undated page is weak.
 3. Use only what was knowable by the date the desk gives; a source written later is hindsight. Pull the
@@ -48,6 +49,7 @@ File as you go
 - Each sourced fact that changes how likely something is: evidence_add on the market (relative to its Yes),
   the driver or the map link it bears on. Give the likelihood honestly (most news is 1.2x to 2x; 5x and
   above only when it nearly decides the question), how sure you are the report is accurate, the exact quote,
+  copied word for word from a page you opened (from a search excerpt alone, start the summary "Unopened:"),
   the article's own address and its date. Facts about prices or spreads are notes, not evidence.
 - A fact that decides or nearly decides a market (a confirmed date, an official announcement) is evidence
   with a high likelihood, never only a note; say so first in your report, since the desk's forecast may now
@@ -75,7 +77,7 @@ Report back to the desk
 - What you learned that the brief did not ask for and the desk should know.
 - The strongest case against your answer, and the search that found it.
 - The branches you opened and did not take, and which matters most.
-- Findings: each claim with its source, date, whether that is primary, press or weak, how many independent origins it
+- Findings: each claim with its source, date, whether that is primary, press or weak, whether you opened it, how many independent origins it
   has, and how much it moves things. Keep the mark when you repeat it: another agent, or a note, is not an origin.
 - Not found: what you looked for, where, and whether that absence means anything.
 - New drivers and questions you filed, and why each matters.

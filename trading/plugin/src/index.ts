@@ -8,9 +8,10 @@ import { ANGLES, takerFee, type Angle, type OrderPreview, parseThesisFile, slugi
 import { Message, ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
-import type { Tool } from "@opencode/schema/tool"
+import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Effect, Schedule, Schema, SchemaGetter, Scope } from "effect"
+import { matchModel, MODEL_PARAMETER } from "./agent-model"
 import { ensureCases, type Generate } from "./cases"
 import { withBlocks } from "./context"
 import { briefing, briefingKey, lastBriefing, lastStarters, starters } from "./home"
@@ -95,10 +96,11 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             registry.all().map((fn) => ({ name: fn.name, title: fn.title, usage: fn.usage, description: fn.description })),
           ),
         state: (input) =>
-          Effect.sync(() => {
+          Effect.promise(async () => {
             const id = world.focus(input.sessionID)
             const listed = id ? world.storedTicker(id) : undefined
-            const quote = id ? world.storedQuote(id) : undefined
+            // The prompt and the rail show this price: read it afresh (kept a few seconds), or the last stored one.
+            const quote = id ? await world.quote(id).catch(() => world.storedQuote(id)) : undefined
             const mid = quote?.mid ?? quote?.last
             return listed ? { focus: mid === undefined ? { ticker: listed.ticker } : { ticker: listed.ticker, price: mid } } : {}
           }),
@@ -267,6 +269,25 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       Effect.forkIn(scope),
     )
 
+    // A model the trader names for the helper agents may arrive in plain words; the engine takes only an exact
+    // reference. With none named they run on the chat's model, unless the settings give an agent its own.
+    yield* ctx.tool.hook("execute.before", (event) =>
+      Effect.gen(function* () {
+        if (event.tool !== "subagent") return
+        const input = event.input as { model?: unknown } | undefined
+        const asked = input?.model
+        if (typeof asked !== "string" || !asked) return
+        const unread = (cause: unknown) => new Tool.Error({ message: `could not look up the model "${asked}": ${cause}` })
+        const own = (yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.mapError(unread))).model?.providerID
+        const found = matchModel(asked, (yield* ctx.model.list({ types: ["chat"] }).pipe(Effect.mapError(unread))).data, own)
+        if ("choices" in found)
+          return yield* new Tool.Error({
+            message: `"${asked}" does not settle on one model of this chat's provider. Choose from: ${found.choices.join(", ") || "none available"}. Another provider is another bill: use one only if the trader named it. If their words don't settle which, ask them.`,
+          })
+        event.input = { ...input, model: found.model }
+      }),
+    )
+
     // A route explored by a subagent: tie the route to the child chat when the subagent starts, and
     // log what the child searches and reads as the route's steps.
     yield* ctx.tool.hook("execute.after", (event) =>
@@ -336,6 +357,19 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             return kept.length ? [{ ...part, text: kept.map((source) => source.text).join("\n\n") }] : []
           })
     const blocks = { block: (text: string) => Message.user(text), text: textOf }
+
+    // The engine asks for an exact reference looked up with a tool the desk doesn't have, so a model gets guessed.
+    // Compaction and one-off requests carry the same tools, so they read the same and keep the provider's cache.
+    for (const kind of ["context", "compaction", "generate"] as const)
+      yield* ctx.session.hook(kind, (event) =>
+        Effect.sync(() => {
+          const tool = event.tools.subagent
+          const properties = tool?.input.properties
+          if (!tool || typeof properties !== "object" || !properties || !("model" in properties)) return
+          const model = { type: "string" as const, description: MODEL_PARAMETER }
+          event.tools.subagent = { ...tool, input: { ...tool.input, properties: { ...properties, model } } }
+        }),
+      )
 
     // Every message comes with a short, timed picture of the trader's world (see context.ts). It is added to the
     // requests only, before the message, and never stored in the chat.
@@ -1029,7 +1063,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           "Record the desk's forecast that a market resolves Yes, once researched. Give your own view, formed before looking at the market;",
           "what is recorded is that view blended with the market price, two parts market to one part yours (the market alone near 0 or 100;",
           "your view alone when the book is wider than 10 points or one-sided, since its mid is not a price),",
-          "because that blend forecasts better than either. lean says which way you think it resolves and must agree with your probability.",
+          "because that blend forecasts better than either. lean says which way you think it resolves and must agree with your probability; at exactly 50% give either.",
           "because names the new evidence or analysis that moved you (evidence ids, routes, scripts). Moving your own view more than 10 points",
           "needs new evidence on the market, on what is linked into it, or on those links since your last forecast; one search that found",
           "nothing is not new evidence. If the map's probability differs from the recorded forecast by more than 5 points, say why.",
@@ -1057,7 +1091,8 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         async (input, context) => {
           if (!(input.probability >= 0.01 && input.probability <= 0.99)) throw new Error("give a probability between 0.01 and 0.99")
           if (input.belief && input.belief !== input.lean) throw new Error(`a belief that it resolves ${input.belief} can't sit with a lean to ${input.lean}`)
-          if ((input.lean === "yes") !== input.probability > 0.5)
+          // An even call has no side for the lean to contradict.
+          if (input.probability !== 0.5 && (input.lean === "yes") !== input.probability > 0.5)
             throw new Error(`you lean ${input.lean} but gave ${Math.round(input.probability * 100)}% for Yes; the probability is for Yes on ${input.ticker}`)
           const target = world.views.target(input.ticker)
           if (!target || target.startsWith("user:")) throw new Error(`unknown market ${input.ticker}`)

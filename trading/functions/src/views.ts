@@ -1,4 +1,4 @@
-import type { DeskForecast, Thesis } from "@aryabhata/world"
+import type { DeskForecast, Evidence, Thesis } from "@aryabhata/world"
 import { asOf, points, price } from "./format"
 import { FnError, type Fn } from "./fn"
 import { downsample } from "./math"
@@ -84,13 +84,14 @@ export const view: Fn<ViewData> = {
       ? []
       : await world.history(instrumentId!, { from, to }, to.getTime() - from.getTime() > 14 * 86_400_000 ? "6h" : "1h").catch(() => [])
     const quote = instrumentId!.startsWith("user:") ? undefined : await world.quote(instrumentId!).catch(() => undefined)
+    const found = views.evidence({ target: instrumentId! }).slice(0, 12)
     const data: ViewData = {
       ticker: target.ticker,
       name: target.name,
       forecasts: forecasts.map((f) => ({ probability: f.probability, marketPrice: f.marketPrice, at: f.createdAt.toISOString(), note: f.note })),
       prices: downsample(candles, 160).map((c) => ({ t: c.time.toISOString(), p: c.close })),
       theses: views.thesesFor(instrumentId!).map((t) => ({ id: t.id, title: t.title, status: t.status })),
-      evidence: views.evidence({ target: instrumentId! }).slice(0, 12).map((e) => ({
+      evidence: found.map((e) => ({
         direction: e.direction,
         strength: e.strength,
         summary: e.summary,
@@ -110,9 +111,7 @@ export const view: Fn<ViewData> = {
           : "No forecasts by the trader yet.",
         deskHistory(views.deskForecasts(instrumentId!)),
         data.theses.length ? `In theses: ${data.theses.map((t) => `${t.title} (${t.id}, ${t.status})`).join("; ")}.` : "Not in any thesis.",
-        data.evidence.length
-          ? `Evidence: ${data.evidence.map((e) => `[${e.direction}, ${e.strength}] ${e.summary}`).join("; ")}.`
-          : "No evidence recorded.",
+        found.length ? `Evidence:\n${found.map(evidenceLine).join("\n")}` : "No evidence recorded.",
       ].join("\n"),
       data,
     }
@@ -274,7 +273,7 @@ export const evidence: Fn<EvidenceData> = {
   instrument: "none",
   tool: {
     name: "evidence_list",
-    description: "Evidence recorded for a thesis (saved or forming, by id or title) or a claim id (e.g. wet-january/c1): direction, strength, summary, source.",
+    description: "Evidence recorded for a thesis (saved or forming, by id or title) or a claim id (e.g. wet-january/c1): direction, strength, summary, quote, link and date.",
   },
   async run({ args }, world) {
     const views = world.views
@@ -298,13 +297,17 @@ export const evidence: Fn<EvidenceData> = {
   },
 }
 
+/** A saved fact as a later chat reads it: with its words, link and date, so it can be checked and quoted again. */
+const evidenceLine = (e: Evidence) =>
+  `- [${e.direction}, ${e.strength}${e.sourceRank ? `, ${e.sourceRank} source` : ""}] ${e.summary}${e.quote ? ` — quote: "${e.quote}"` : ""}${e.sourceUrl ? ` (${e.sourceUrl})` : " (no link)"}, seen ${asOf(e.seenAt)} by ${e.addedBy}`
+
 function list(views: Parameters<Fn["run"]>[1]["views"], filter: { thesisId?: string; claimId?: string; draftId?: string }, scope: string, notice?: string) {
   const items = views.evidence(filter)
   return {
     title: `Evidence · ${scope}`,
     notice: notice ?? `${items.length} evidence items for ${scope}`,
     text: items.length
-      ? `Evidence for ${scope}:\n${items.map((e) => `- [${e.direction}, ${e.strength}${e.sourceRank ? `, ${e.sourceRank} source` : ""}] ${e.summary}${e.sourceUrl ? ` (${e.sourceUrl})` : ""}, seen ${asOf(e.seenAt)} by ${e.addedBy}`).join("\n")}`
+      ? `Evidence for ${scope}:\n${items.map(evidenceLine).join("\n")}`
       : `No evidence for ${scope} yet.`,
     data: {
       scope,

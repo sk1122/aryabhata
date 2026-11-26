@@ -26,6 +26,7 @@ File as you go
 - Possibilities that would make the view wrong: explore_open with stance "against", as children of your
   route, three at most, each with its chance; explore_if for what the market would be if it happens.
 - Sourced facts: evidence_add with an honest likelihood, how sure you are it is accurate, the exact quote,
+  copied word for word from a page you opened (from a search excerpt alone, start the summary "Unopened:"),
   the article's address and date. Searches that found nothing: not_found.
 - Each way of attacking the view you saw and did not take: explore_open (kind way). Each angle you looked from:
   explore_cover with its outcome. If you could not finish, reopen your route saying how far you got.

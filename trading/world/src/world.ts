@@ -172,6 +172,24 @@ export class World {
     return row?.group_id
   }
 
+  /**
+   * For the Yes of one market in a group only one of which can win: the No of every other one. Each pays whenever
+   * this Yes does, and in more cases.
+   */
+  otherNos(instrumentId: string) {
+    const own = this.storedTicker(instrumentId)
+    const groupId = this.groupOf(instrumentId)
+    const group = groupId ? this.group(groupId) : undefined
+    if (!own || !group?.exclusive || outcomeCode(own.outcome) !== "Y") return []
+    return group.members
+      .filter((member) => member.eventId !== own.eventId)
+      .flatMap((member) => {
+        const no = this.outcomesOf(member.eventId).find((o) => outcomeCode(o.outcome ?? undefined) === "N")
+        const listed = no && this.storedTicker(no.id)
+        return listed ? [{ ...listed, label: member.label }] : []
+      })
+  }
+
   /** The last stored quote, without fetching: for quick reads such as the agent's context. */
   storedQuote(id: string) {
     const row = this.latest<QuoteRow>("quote", id)

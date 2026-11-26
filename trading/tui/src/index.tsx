@@ -18,7 +18,7 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { openUrl } from "@opencode/util/open"
 import { useTerminalDimensions } from "@opentui/solid"
 import { spawn } from "node:child_process"
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { COMPANY_VIEWS, CompanyMarkets, CompanyPage, type CompanyData, type CompanyView, lastExchange } from "./pages/company"
 import { type Chat, type HomeData, HomeBody } from "./pages/home"
 import { type LiveData, RecoveryWords, SecretPrompt, type WalletActions } from "./pages/live"
@@ -1156,13 +1156,14 @@ export default Plugin.define({
     context.ui.slot({
       append: "prompt.footer.status",
       render: (input) => (
-        <Show when={input.sessionID && history(input.sessionID)?.ticker}>
-          {(ticker) => (
-            <Clickable theme={context.theme} onClick={() => tryRun("market", ticker(), { sessionID: input.sessionID })}>
-              <text fg={context.theme.text.muted} wrapMode="none">
-                {`◆ ${ticker()} ${price(history(input.sessionID!)?.price)}`}
-              </text>
-            </Clickable>
+        <Show when={input.sessionID}>
+          {(sessionID) => (
+            <FocusChip
+              theme={context.theme}
+              focus={() => state.focus[sessionID()] ?? focusOf(history(sessionID()))}
+              refresh={() => void refreshFocus(sessionID())}
+              open={(ticker) => tryRun("market", ticker, { sessionID: sessionID() })}
+            />
           )}
         </Show>
       ),
@@ -1170,6 +1171,31 @@ export default Plugin.define({
 
   },
 })
+
+/** The market in focus and its price, read again every few seconds while it is on screen. */
+function FocusChip(props: {
+  theme: Plugin.Context["theme"]
+  focus: () => { ticker: string; price?: number } | undefined
+  refresh: () => void
+  open: (ticker: string) => void
+}) {
+  onMount(() => {
+    props.refresh()
+    const timer = setInterval(() => props.refresh(), FOCUS_REFRESH_MS)
+    onCleanup(() => clearInterval(timer))
+  })
+  return (
+    <Show when={props.focus()}>
+      {(focus) => (
+        <Clickable theme={props.theme} onClick={() => props.open(focus().ticker)}>
+          <text fg={props.theme.text.muted} wrapMode="none">
+            {`◆ ${focus().ticker} ${price(focus().price)}`}
+          </text>
+        </Clickable>
+      )}
+    </Show>
+  )
+}
 
 /** Keys while the tabs panel has focus: Esc returns to the chat, or closes the panel when it covers the chat. */
 function PanelKeys(props: { input: PanelInput; context: Plugin.Context }) {

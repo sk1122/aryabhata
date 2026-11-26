@@ -18,6 +18,14 @@ export function fill(levels: BookLevel[], size: number) {
   }
 }
 
+/** The shares resting on one side no further than `reach` from its best price, and what they cost in dollars. */
+export function within(levels: BookLevel[], reach: number) {
+  const best = levels[0]?.price ?? 0
+  return levels
+    .filter((level) => Math.abs(level.price - best) <= reach + 1e-9)
+    .reduce((sum, level) => ({ shares: sum.shares + level.size, usd: sum.usd + level.size * level.price }), { shares: 0, usd: 0 })
+}
+
 /** Keeps at most `max` points, evenly spaced, always including the last. */
 export function downsample<T>(points: T[], max: number) {
   if (points.length <= max) return points

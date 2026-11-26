@@ -1,9 +1,9 @@
-import { takerFee } from "@aryabhata/world"
+import { takerFee, type World } from "@aryabhata/world"
 import { pricedIn } from "./pricedin"
 import type { Interval, Quote } from "@aryabhata/venue-sdk"
 import { asOf, cents, points, price, shares, signedUsd, usd } from "./format"
 import { FnError, type Fn, FnRegistry } from "./fn"
-import { downsample, fill } from "./math"
+import { downsample, fill, within } from "./math"
 import { buy, paper, risk, sell } from "./paper"
 import { cardText, event, explored, filtersOf, groupCard, map, questionOf, shown, tradedOf, type GroupCard } from "./research"
 import { claim, custom, deskHistory, evidence, forecast, record, thesis, view } from "./views"
@@ -284,7 +284,7 @@ export const book: Fn<BookData> = {
   tool: {
     name: "market_book",
     description:
-      "Order book of one market by ticker. With size (shares), the average price to buy or sell that many and the slippage from mid.",
+      "Order book of one market by ticker: the best levels, the shares and dollars resting near the best price and on each whole side, and in a one-winner group any cheaper No on another name. With size (in shares, not dollars), the average price to buy or sell that many and the slippage from mid.",
   },
   async run({ instrumentId, args }, world) {
     const size = args[0] ? Number(args[0].replace(/[,_]/g, "")) : undefined
@@ -308,21 +308,62 @@ export const book: Fn<BookData> = {
     }
     const fillLine = (side: string, f?: ReturnType<typeof fill>) =>
       f?.avgPrice === undefined
-        ? `${side} ${shares(size!)}: no liquidity`
-        : `${side} ${shares(f.filled)}${f.complete ? "" : ` of ${shares(size!)} (book too thin)`} at avg ${price(f.avgPrice)}, slippage ${cents(mid === undefined ? undefined : Math.abs(f.avgPrice - mid))} from mid, ${usd(f.costUsd)}`
+        ? `${side} ${shares(size!)} shares: no liquidity`
+        : `${side} ${shares(f.filled)}${f.complete ? "" : ` of ${shares(size!)}`} shares${f.complete ? "" : " (book too thin)"} at avg ${price(f.avgPrice)}, slippage ${cents(mid === undefined ? undefined : Math.abs(f.avgPrice - mid))} from mid, ${usd(f.costUsd)} in all`
+    const levels = (side: typeof depth.bids) =>
+      side.slice(0, 5).map((l) => `${price(l.price)} × ${shares(l.size)} shares (${usd(l.price * l.size)})`).join(", ") || "none"
+    const held = (side: typeof depth.bids, reach: number) => {
+      const sum = within(side, reach)
+      return `${shares(Math.round(sum.shares))} shares (${usd(sum.usd)})`
+    }
     return {
       title: `${data.ticker} book`,
       notice: `${data.ticker} book: ${price(bestBid)} / ${price(bestAsk)}${size ? `, ${shares(size)} shares` : ""}`,
       text: [
         `${data.ticker} order book as of ${asOf(depth.asOf)} (${depth.source}): best bid ${price(bestBid)}, best ask ${price(bestAsk)}, spread ${cents(data.spread)}.`,
-        `Top bids: ${data.bids.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
-        `Top asks: ${data.asks.slice(0, 5).map((l) => `${price(l.price)}×${shares(l.size)}`).join(", ") || "none"}.`,
+        `Best 5 bid levels of ${depth.bids.length}: ${levels(depth.bids)}.`,
+        `Best 5 ask levels of ${depth.asks.length}: ${levels(depth.asks)}.`,
+        // The best levels alone often hold a small part of what can be traded close to the price.
+        ...[0.01, 0.03, 0.05].map(
+          (reach) => `Within ${cents(reach)} of the best price, every level counted: bids ${held(depth.bids, reach)}, asks ${held(depth.asks, reach)}.`,
+        ),
+        `Whole book: bids ${held(depth.bids, 1)}, asks ${held(depth.asks, 1)}.`,
+        ...(await otherSide(world, instrument.id, bestAsk)),
         ...liquidityLines(instrument.terms),
         ...(size ? [fillLine("Buy", data.buy) + ".", fillLine("Sell", data.sell) + "."] : []),
       ].join("\n"),
       data,
     }
   },
+}
+
+/** In a group only one of which can win: whether a No on another name buys this Yes, and more, for no more money. */
+async function otherSide(world: World, instrumentId: string, ask: number | undefined) {
+  const others = ask === undefined ? [] : world.otherNos(instrumentId)
+  if (!others.length) return []
+  // A convenience beside the book: if these prices cannot be read, the book is still worth having.
+  const quotes = await world.quotes(others.map((o) => o.id)).catch(() => undefined)
+  if (!quotes) return ["The No prices of the other names could not be read."]
+  const priced = others
+    .flatMap((o) => {
+      const no = quotes.find((q) => q.instrumentId === o.id)?.ask
+      return no === undefined ? [] : [{ ...o, ask: no }]
+    })
+    .toSorted((a, b) => a.ask - b.ask)
+  const cheaper = priced.filter((o) => o.ask <= ask! + 1e-9).slice(0, 3)
+  if (!cheaper.length)
+    return priced[0] ? [`No other name's No is as cheap as this ask (cheapest: ${priced[0].ticker} at ${price(priced[0].ask)}).`] : []
+  const lines = await Promise.all(
+    cheaper.map(async (o) => {
+      const asks = await world.book(o.id).then((b) => b.asks, () => [])
+      const sum = within(asks, Math.max(0, ask! - (asks[0]?.price ?? ask!)))
+      const size = asks.length ? `, ${shares(Math.round(sum.shares))} shares (${usd(sum.usd)}) at ${price(ask)} or less` : ""
+      return `${o.ticker} (No on ${o.label ?? o.name}) asks ${price(asks[0]?.price ?? o.ask)}${size}`
+    }),
+  )
+  return [
+    `Same bet for no more: only one name can win, so each No below pays whenever this Yes does, and in more cases. ${lines.join("; ")}. Compare fees and read both rules before choosing.`,
+  ]
 }
 
 export interface PortfolioData {

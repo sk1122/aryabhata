@@ -39,9 +39,10 @@ async function markets(world: World, input: TabInput) {
   const held = new Map(world.paper.held().map((p) => [p.instrumentId, p.shares]))
   const resting = new Set(world.paper.resting().map((o) => o.instrumentId))
   const beliefs = world.research.beliefs()
+  const found = await Promise.all((await scopeEvents(world, input.scope)).map(async (eventId) => ({ eventId, yes: await yesOf(world, eventId) })))
+  await freshPrices(world, found.flatMap((f) => f.yes?.id ?? []))
   const rows = await Promise.all(
-    (await scopeEvents(world, input.scope)).map(async (eventId) => {
-      const yes = await yesOf(world, eventId)
+    found.map(async ({ eventId, yes }) => {
       if (!yes) return []
       const ids = world.outcomesOf(eventId).map((o) => o.id)
       const price = priceOf(world, yes.id)
@@ -81,14 +82,16 @@ const isMoved = (r: { move?: number }) => r.move !== undefined && Math.abs(r.mov
 
 async function marketDetail(world: World, eventId: string) {
   const event = await world.event(eventId)
-  const outcomes = (await Promise.all(event.instrumentIds.map((id) => world.instrument(id)))).map((i) => ({ id: i.id, outcome: i.outcome, price: priceOf(world, i.id) }))
+  const instruments = await Promise.all(event.instrumentIds.map((id) => world.instrument(id)))
   const yes = await yesOf(world, eventId)
+  const groupId = yes ? world.groupOf(yes.id) : undefined
+  const group = groupId ? world.group(groupId) : undefined
+  await freshPrices(world, [...event.instrumentIds, ...(group?.members.filter((m) => m.eventId !== eventId).map((m) => m.instrument.id) ?? [])])
+  const outcomes = instruments.map((i) => ({ id: i.id, outcome: i.outcome, price: priceOf(world, i.id) }))
   const forecast = yes ? world.views.forecastOf(yes.id) : undefined
   const positions = (await world.paper.positions()).filter((p) => event.instrumentIds.includes(p.instrumentId) && !p.settled)
   const orders = world.paper.resting().filter((o) => event.instrumentIds.includes(o.instrumentId))
   const held = new Set(world.paper.held().map((p) => p.instrumentId))
-  const groupId = yes ? world.groupOf(yes.id) : undefined
-  const group = groupId ? world.group(groupId) : undefined
   const cases = world.research.cases(eventId)
   const belief = world.research.beliefs().get(eventId)
   return {
@@ -319,6 +322,13 @@ async function yesOf(world: World, eventId: string): Promise<Listed | undefined>
   const listed = ids.flatMap((id) => world.storedTicker(id) ?? [])
   return listed.find((i) => /^yes$/i.test(i.outcome ?? "")) ?? listed[0]
 }
+
+/** Brings stored prices up to date before they are drawn. A venue that can't be read leaves the stored ones. */
+const freshPrices = (world: World, ids: string[]) =>
+  world.quotes(ids).then(
+    () => undefined,
+    () => undefined,
+  )
 
 function priceOf(world: World, instrumentId: string) {
   const quote = world.storedQuote(instrumentId)

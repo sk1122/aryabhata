@@ -63,7 +63,9 @@ describe("commands", () => {
     const data = result.data as { buy: { avgPrice: number; complete: boolean } }
     expect(data.buy.avgPrice).toBeCloseTo((400 * 0.43 + 600 * 0.44) / 1000, 10)
     expect(data.buy.complete).toBe(true)
-    expect(result.text).toContain("Buy 1,000 at avg 43.6¢")
+    expect(result.text).toContain("Buy 1,000 shares at avg 43.6¢")
+    expect(result.text).toContain("Best 5 ask levels of 2: 43.0¢ × 400 shares ($172.00)")
+    expect(result.text).toContain("Within 1.0¢ of the best price, every level counted: bids 1,700 shares ($685.00), asks 1,300 shares ($568.00).")
   })
 
   test("/portfolio totals positions across accounts", async () => {
