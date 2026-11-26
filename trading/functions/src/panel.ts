@@ -97,6 +97,7 @@ async function marketDetail(world: World, eventId: string) {
       eventId,
       ticker: yes?.ticker,
       question: yes ? questionOf(yes) : event.title,
+      url: typeof yes?.terms.url === "string" ? yes.terms.url : undefined,
       ends: typeof yes?.terms.endDate === "string" ? yes.terms.endDate : event.resolveBy?.toISOString(),
       outcomes,
       move: yes ? weeklyMove(world, yes.id, priceOf(world, yes.id)) : undefined,

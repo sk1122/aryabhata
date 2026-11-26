@@ -1076,6 +1076,7 @@
         "@aryabhata/signer": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/theme": "workspace:*",
+        "@opencode/util": "workspace:*",
         "@opentui/core": "catalog:",
         "@opentui/solid": "catalog:",
         "solid-js": "catalog:",

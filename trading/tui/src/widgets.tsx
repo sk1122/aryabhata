@@ -227,24 +227,32 @@ export function MarketWidget(props: Props<MarketData>) {
   )
 }
 
-export function ChartWidget(props: Props<ChartData>) {
+export function ChartWidget(props: Props<ChartData> & { forecast?: number }) {
   const axis = 7
   const values = () => props.data.points.map((p) => p.p)
-  const change = () => (props.data.open !== undefined && props.data.last !== undefined ? props.data.last - props.data.open : 0)
+  const start = () => props.data.from?.p ?? props.data.open
+  const change = () => (start() !== undefined && props.data.last !== undefined ? props.data.last - start()! : 0)
   const color = (): RGBA =>
     change() > 0 ? props.theme.text.feedback.success.base : change() < 0 ? props.theme.text.feedback.error.base : props.theme.text.base
   const plotWidth = () => Math.max(10, props.width - axis - 1)
   const plotHeight = () => Math.max(6, props.height - 7)
   // Pad the range so the line never sits on the frame.
   const bounds = () => {
-    const low = props.data.low ?? 0
-    const high = props.data.high ?? 1
+    const low = Math.min(props.data.low ?? 0, props.forecast ?? 1)
+    const high = Math.max(props.data.high ?? 1, props.forecast ?? 0)
     const pad = Math.max((high - low) * 0.1, 0.005)
     return { min: Math.max(0, low - pad), max: Math.min(1, high + pad) }
   }
   const rows = () => blockArea(values(), plotWidth(), plotHeight(), bounds())
+  // The row the forecast falls on, drawn as a dotted line across the chart.
+  const forecastRow = () => {
+    if (props.forecast === undefined) return -1
+    const fraction = (bounds().max - props.forecast) / Math.max(bounds().max - bounds().min, 1e-9)
+    return Math.min(rows().length - 1, Math.max(0, Math.round(fraction * (rows().length - 1))))
+  }
   const yLabel = (index: number) => {
     const last = rows().length - 1
+    if (index === forecastRow()) return pad(`${Math.round(props.forecast! * 100)}%`, axis - 1, true)
     if (index !== 0 && index !== last && index !== Math.round(last / 2)) return " ".repeat(axis - 1)
     const fraction = index / Math.max(last, 1)
     return pad(price(bounds().max - fraction * (bounds().max - bounds().min)), axis - 1, true)
@@ -258,7 +266,7 @@ export function ChartWidget(props: Props<ChartData>) {
     )
   return (
     <box flexDirection="column">
-      <text fg={props.theme.text.base} wrapMode="none">
+      <text fg={props.theme.text.base} wrapMode="word">
         <b>{price(props.data.last)}</b>
         <span style={{ fg: color() }}>{`  ${points(change())}`}</span>
         <span style={{ fg: props.theme.text.muted }}>{`  over ${props.data.range}   high ${price(props.data.high)} · low ${price(props.data.low)}`}</span>
@@ -282,14 +290,26 @@ export function ChartWidget(props: Props<ChartData>) {
         <For each={rows()}>
           {(row, index) => (
             <text wrapMode="none">
-              <span style={{ fg: props.theme.text.faint }}>{`${yLabel(index())} `}</span>
-              <span style={{ fg: color() }}>{row}</span>
+              <span style={{ fg: index() === forecastRow() ? props.theme.text.feedback.info.base : props.theme.text.faint }}>{`${yLabel(index())} `}</span>
+              <Show when={index() === forecastRow()} fallback={<span style={{ fg: color() }}>{row}</span>}>
+                <span style={{ fg: props.theme.text.feedback.info.base }}>{"┄".repeat([...row].length)}</span>
+              </Show>
             </text>
           )}
         </For>
         <text fg={props.theme.text.faint} wrapMode="none">
           {`${" ".repeat(axis)}${ticks()}`}
         </text>
+        <Show when={props.forecast !== undefined}>
+          <text fg={props.theme.text.faint}>┄ latest forecast</text>
+        </Show>
+        <Show when={props.data.from}>
+          {(from) => (
+            <text fg={props.theme.text.faint} wrapMode="word">
+              {`The opening ${price(props.data.open)} may be a new market's placeholder. Move measured from ${price(from().p)}, ${asOf(from().t)}.`}
+            </text>
+          )}
+        </Show>
       </Show>
       <Stamp when={props.data.asOf} source="polymarket:clob/prices-history" theme={props.theme} />
     </box>

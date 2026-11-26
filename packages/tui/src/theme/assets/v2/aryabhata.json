@@ -11,6 +11,7 @@
     "text": {
       "base": "$hue.neutral.200",
       "muted": "$hue.neutral.400",
+      "provenance": { "estimate": "$hue.orange.200", "yours": "$hue.orange.100", "consensus": "$hue.purple.200" },
       "action": {
         "primary": {
           "base": "$text.base",

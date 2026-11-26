@@ -488,4 +488,39 @@ create table if not exists priced_in (
   checked_at integer not null
 );
 create index if not exists priced_in_instrument on priced_in (instrument_id, checked_at);
+
+-- Company models (models.ts): every version of a model's assumptions, and what it forecast.
+create table if not exists model_version (
+  ticker text not null,
+  version integer not null,
+  at integer not null,
+  author text not null,
+  summary text not null,
+  assumptions text not null,
+  outputs text not null,
+  restored integer,
+  primary key (ticker, version)
+);
+
+create table if not exists company_chat (
+  session_id text primary key,
+  ticker text not null
+);
+
+-- The model pack a company is forecast with, when the trader or desk chose one (functions/model.ts).
+create table if not exists company_pack (
+  ticker text primary key,
+  pack text not null
+);
+
+-- Reported segment revenue the SEC data service does not carry, in dollars (functions/company-model.ts).
+create table if not exists company_fact (
+  ticker text not null,
+  segment text not null,
+  quarter text not null,
+  value real not null,
+  source text not null,
+  at integer not null,
+  primary key (ticker, segment, quarter)
+);
 `

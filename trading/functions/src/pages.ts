@@ -1,5 +1,9 @@
 import type { World } from "@aryabhata/world"
 import { killText } from "./cards"
+import { readCompany } from "./company"
+import { contextOf, versionsOf } from "./company-model"
+import { placeholderEnd, search } from "./functions"
+import { modelData } from "./model"
 
 /**
  * What the left-column pages show: a thesis, Portfolio's Holdings and Record views. Plain JSON
@@ -7,12 +11,62 @@ import { killText } from "./cards"
  * plugin adds those itself.
  */
 
-export type Page = "thesis" | "holdings" | "record"
+export type Page = "thesis" | "holdings" | "record" | "company"
 
 export async function readPage(world: World, input: { page: Page; id?: string }) {
+  if (input.page === "company") return companyPage(world, input.id ?? "")
   if (input.page === "thesis") return thesisPage(world, input.id ?? "")
   if (input.page === "holdings") return holdings(world)
   return record(world)
+}
+
+/** A company: what is known about it, its model, and the open markets that name it. */
+async function companyPage(world: World, ticker: string) {
+  const company = await readCompany(ticker)
+  // Markets are extra here: the page still draws when the venue cannot be reached.
+  const markets = await search
+    .run({ args: company.shortName.split(" ") }, world)
+    .then((found) => found.data.groups.filter((g) => g.title.toLowerCase().includes(company.shortName.split(" ")[0]!.toLowerCase())))
+    .catch(() => [])
+  const held = new Set(world.paper.held().map((p) => p.instrumentId))
+  const { statements, ...profile } = company
+  return {
+    page: "company" as const,
+    company: profile,
+    model: modelData(company, versionsOf(world, company.ticker), contextOf(world, company)),
+    markets: await Promise.all(
+      markets.map(async (group) => ({
+        title: group.title,
+        rows: await Promise.all(
+          group.rows
+            .filter((r) => r.active)
+            .slice(0, 6)
+            .map(async (r) => {
+              const instrumentId = world.resolve(r.ticker)
+              return {
+                ticker: r.ticker,
+                label: r.label,
+                yes: r.mid,
+                move: instrumentId ? await weekChange(world, instrumentId, r.mid) : undefined,
+                holds: instrumentId !== undefined && held.has(instrumentId),
+              }
+            }),
+        ),
+      })),
+    ),
+  }
+}
+
+/** How far the Yes price has moved in a week. Absent when the venue's history cannot be read. */
+async function weekChange(world: World, instrumentId: string, now?: number) {
+  if (now === undefined) return undefined
+  const to = new Date()
+  const read = await Promise.all([world.instrument(instrumentId), world.history(instrumentId, { from: new Date(to.getTime() - 7 * 86_400_000), to }, "1h")]).catch(() => undefined)
+  if (!read) return undefined
+  const [instrument, candles] = read
+  // A new market's opening 50 cents is a placeholder, not a price it moved from.
+  const from = placeholderEnd(instrument.terms, candles) ?? candles[0]
+  return from && now - from.close
 }
 
 async function thesisPage(world: World, id: string) {

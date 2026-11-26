@@ -92,6 +92,10 @@ const TextDefinition = Schema.Struct({
   faint: Schema.optional(ColorValue),
   /** aryabhata: text that opens something when clicked (a market name, a source). */
   link: Schema.optional(ColorValue),
+  /** aryabhata: where a model's number came from when it was not filed: an AI estimate, the trader's own, or Wall Street's. */
+  provenance: Schema.optional(
+    Schema.Struct({ estimate: Schema.optional(ColorValue), yours: Schema.optional(ColorValue), consensus: Schema.optional(ColorValue) }),
+  ),
   action: Schema.optional(ActionColorDefinition),
   formfield: Schema.optional(StatefulColorDefinition),
   feedback: Schema.optional(
@@ -233,6 +237,7 @@ const CompleteThemeTokensDefinition = Schema.Struct({
     muted: ColorValue,
     faint: Schema.optional(ColorValue),
     link: Schema.optional(ColorValue),
+    provenance: Schema.optional(Schema.Struct({ estimate: ColorValue, yours: ColorValue, consensus: ColorValue })),
     action: CompleteActionColorDefinition,
     formfield: CompleteStatefulColorDefinition,
     feedback: Schema.Struct({

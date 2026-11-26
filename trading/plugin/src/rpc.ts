@@ -20,7 +20,7 @@ const Scope = Schema.Union([
 /** What changed, so the TUI refreshes only the tab or page that shows it. */
 const Changed = Schema.Struct({
   sessionID: Schema.optional(Schema.String),
-  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases", "home", "live"]),
+  kind: Schema.Literals(["markets", "theses", "routes", "evidence", "map", "paper", "cases", "home", "live", "company"]),
 })
 
 const Command = Schema.Struct({
@@ -85,7 +85,7 @@ export const Definition = Rpc.define({
     page: {
       input: Schema.toStandardSchemaV1(
         Schema.Struct({
-          page: Schema.Literals(["home", "thesis", "holdings", "record", "live"]),
+          page: Schema.Literals(["home", "thesis", "holdings", "record", "live", "company"]),
           id: Schema.optional(Schema.String),
           sessionIDs: Schema.optional(Schema.Array(Schema.String)),
           since: Schema.optional(Schema.Number),
@@ -113,6 +113,20 @@ export const Definition = Rpc.define({
         ]),
       ),
       output: Schema.toStandardSchemaV1(Schema.Unknown),
+      errors: { invalid: Schema.toStandardSchemaV1(Schema.Struct({})) },
+    },
+    /**
+     * A company's model: `link` ties the chat its page talks in to the company, so the desk knows which one
+     * is meant; `undo` brings back the assumptions from before the last change, or from before `since`.
+     */
+    model: {
+      input: Schema.toStandardSchemaV1(
+        Schema.Union([
+          Schema.Struct({ action: Schema.Literal("link"), ticker: Schema.String, sessionID: Schema.String }),
+          Schema.Struct({ action: Schema.Literal("undo"), ticker: Schema.String, since: Schema.optional(Schema.Number) }),
+        ]),
+      ),
+      output: Schema.toStandardSchemaV1(Schema.Struct({})),
       errors: { invalid: Schema.toStandardSchemaV1(Schema.Struct({})) },
     },
     /** Cancels a resting paper limit order. */

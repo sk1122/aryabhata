@@ -361,6 +361,8 @@ function terms(market: GammaMarket, event?: GammaEvent) {
     marketId: market.id,
     conditionId: market.conditionId,
     slug: market.slug,
+    // The market's page on the venue's site; this address redirects to its place under the event.
+    url: `https://polymarket.com/market/${market.slug}`,
     question: market.question,
     groupItemTitle: market.groupItemTitle,
     eventTitle: event?.title,

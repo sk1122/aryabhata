@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import path from "path"
 import { AGENTS, DEFAULT_AGENT, HIDDEN_AGENTS, REMOVED_AGENTS, rules } from "@aryabhata/agents"
-import { dataCsv, dataText, DATA_KINDS, type DataTable, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, readWebData, type Result, runCommand, sums, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
+import { changeModel, companyText, dataCsv, dataText, DATA_KINDS, modelText, PACK_IDS, PACK_LABEL, readCompany, recordFacts, undoModel, type DataTable, defaultRegistry, FnError, liveAccount, liveImpact, livePage, liveSetup, orderCard, orderLines, oddsProblems, orderOutput, readData, readPage, readTab, readWebData, type Result, runCommand, sums, thesisCard, touchMath, tradeMath } from "@aryabhata/functions"
 import { cancelOrder, openOrders, placeOrder, reconnect, walletStatus } from "@aryabhata/signer"
 import { PolymarketVenue } from "@aryabhata/venue-polymarket"
 import { ANGLES, takerFee, type Angle, type OrderPreview, parseThesisFile, slugify, World } from "@aryabhata/world"
@@ -134,7 +134,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         page: (input) =>
           Effect.gen(function* () {
             if (input.page === "live") return json(yield* Effect.promise(() => readLive()))
-            if (input.page !== "home") return json(yield* Effect.promise(() => readPage(world, { page: input.page as "thesis" | "holdings" | "record", id: input.id })))
+            if (input.page !== "home") return json(yield* Effect.promise(() => readPage(world, { page: input.page as "thesis" | "holdings" | "record" | "company", id: input.id })))
             const sessionIDs = [...(input.sessionIDs ?? [])]
             const since = new Date(input.since ?? Date.now() - 24 * 60 * 60 * 1000)
             const firstRun = sessionIDs.length === 0 && world.views.theses().length === 0
@@ -182,6 +182,18 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
             Effect.tap((result) => (input.action === "status" ? Effect.void : changed({ kind: "live" }))),
             Effect.catch((cause) => Effect.fail(context.error("invalid", cause instanceof Error ? cause.message : String(cause), {}))),
           ),
+        model: (input, context) =>
+          Effect.tryPromise({
+            try: async () => {
+              if (input.action === "link") return world.models.link(input.sessionID, input.ticker)
+              undoModel(world, await readCompany(input.ticker), input.since)
+            },
+            catch: (cause) => cause,
+          }).pipe(
+            Effect.andThen(() => changed({ kind: "company" })),
+            Effect.as({}),
+            Effect.catch((cause) => Effect.fail(context.error("invalid", cause instanceof Error ? cause.message : String(cause), {}))),
+          ),
         limit: (input, context) =>
           Effect.try({ try: () => world.paper.cancel(input.id), catch: (cause) => cause }).pipe(
             Effect.andThen(() => changed({ kind: "paper" })),
@@ -192,7 +204,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
       .pipe(Effect.orDie)
 
     /** Tells the TUI what changed, so it refreshes only that tab or page. */
-    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" | "live" }): Effect.Effect<void> =>
+    const changed = (data: { sessionID?: string; kind: "markets" | "theses" | "routes" | "evidence" | "map" | "paper" | "cases" | "home" | "live" | "company" }): Effect.Effect<void> =>
       registration.events.emit("changed", data).pipe(Effect.ignore)
 
     /** Portfolio's Live view: the account from public data, plus the wallet's state and open orders. */
@@ -381,7 +393,7 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
         description: string,
         input: Schema.Codec<I, E>,
         run: (input: I, context: { sessionID: string; agent: string }) => string | Promise<string>,
-        kind?: "markets" | "theses" | "routes" | "evidence" | "map",
+        kind?: "markets" | "theses" | "routes" | "evidence" | "map" | "company",
       ) =>
         editor.add({
           name,
@@ -618,6 +630,99 @@ export function makeTradingPlugin<R>(options: { panel: Effect.Effect<boolean, ne
           const table = await readWebData({ url: input.url, item: input.item ?? undefined })
           return dataText(table, await keep(table, new URL(input.url).host))
         },
+      )
+      write(
+        "company_read",
+        "One US-listed company by ticker: price, the dates ahead, Wall Street's EPS estimates, SEC filings and recent headlines. Figures the company reported are in model_read.",
+        Schema.Struct({ ticker: Schema.String }),
+        async (input) => companyText(await readCompany(input.ticker)),
+      )
+      write(
+        "model_read",
+        "The company's model as the trader sees it on its page: reported quarters, the forecast, every assumption with its range, reason and who set it, earlier forecasts scored, and recent changes. Read it before saying anything about the model or changing it.",
+        Schema.Struct({ ticker: Schema.String }),
+        async (input) => modelText(world, await readCompany(input.ticker)),
+      )
+      write(
+        "model_set",
+        [
+          "Set the model's assumptions; code calculates revenue, earnings and cash flow from them, so never work those out yourself. Changes apply at once as a new version the trader can undo.",
+          "Each change is one assumption for one forecast quarter (names from model_read): percentages in percent (32 is 32%), money and shares in billions, eps_adjustment in dollars.",
+          "driver is a name from model_read: a segment's growth as segment:<name>, including segment:Other, once model_facts has recorded the segments.",
+          "The valuation is set with quarter \"valuation\" and driver pe_multiple (1 to 200) or ev_ebitda_multiple (1 to 100), in times earnings or times EBITDA.",
+          `pack chooses the model: ${PACK_IDS.map((id) => `${id} (${PACK_LABEL[id]})`).join(", ")}. model_read lists this pack's assumptions and valuation multiples.`,
+          "low, base, high: the range you would defend. why: one plain sentence resting on something you read (a filing, results, guidance), with its address in source. Read the newest filings and results first.",
+          "To build a model, set every required assumption for all forecast quarters in one call. Answer one request with one call: each call is a version the trader steps back through.",
+          "trader_asked: true only for values the trader stated themselves; those become theirs and you cannot change them afterwards unless they ask. release: hand one back, as '2026-11.revenue_growth_pct', only when they say so.",
+          "Report back what moved using the before and after figures this returns, and anything it kept.",
+        ].join(" "),
+        Schema.Struct({
+          ticker: Schema.String,
+          changes: Schema.Array(
+            Schema.Struct({
+              quarter: Schema.String,
+              driver: Schema.String,
+              low: Num,
+              base: Num,
+              high: Num,
+              why: Schema.String,
+              source: Schema.optional(Schema.NullOr(Schema.String)),
+            }),
+          ),
+          reason: Schema.String.annotate({ description: "A few words for the change log, such as 'first draft' or 'new results'" }),
+          trader_asked: Schema.optional(Schema.Boolean),
+          release: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+          pack: Schema.optional(Schema.String),
+        }),
+        async (input) => {
+          const result = changeModel(world, await readCompany(input.ticker), {
+            changes: input.changes.map((c) => ({ ...c, source: c.source ?? undefined })),
+            reason: input.reason,
+            trader: input.trader_asked,
+            release: input.release ? [...input.release] : undefined,
+            pack: input.pack,
+          })
+          return [
+            result.saved ? `Saved version ${result.version} (${result.moved.length} changes).` : "Nothing was saved.",
+            ...result.effects,
+            ...result.kept,
+          ].join("\n")
+        },
+        "company",
+      )
+      write(
+        "model_facts",
+        "Record a company's reported segment revenue for past quarters, read from its filing or results release and never estimated: one entry per segment per quarter, with the address of that document in source. Value is in billions. Other is worked out, so do not record it.",
+        Schema.Struct({
+          ticker: Schema.String,
+          facts: Schema.Array(
+            Schema.Struct({
+              segment: Schema.String.annotate({ description: "The segment's name as the filing gives it, such as Cloud, at most 40 characters" }),
+              quarter: Schema.String.annotate({ description: "The quarter that ended, as 2026-08" }),
+              value_bn: Num,
+              source: Schema.String.annotate({ description: "https address of the filing or release the figure is in" }),
+            }),
+          ),
+        }),
+        async (input) => {
+          const result = recordFacts(
+            world,
+            await readCompany(input.ticker),
+            input.facts.map((f) => ({ segment: f.segment, quarter: f.quarter, value: f.value_bn, source: f.source })),
+          )
+          return `Saved ${result.saved} segment figures for ${input.ticker}. Set their growth with model_set.`
+        },
+        "company",
+      )
+      write(
+        "model_undo",
+        "Bring back the model's assumptions from before its last change, only when the trader asks to undo.",
+        Schema.Struct({ ticker: Schema.String }),
+        async (input) => {
+          const result = undoModel(world, await readCompany(input.ticker))
+          return [`Saved version ${result.version}: ${result.restored ? `the assumptions of version ${result.restored}` : "no assumptions"}.`, ...result.effects].join("\n")
+        },
+        "company",
       )
       write(
         "calc",

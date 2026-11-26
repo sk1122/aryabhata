@@ -8,15 +8,18 @@ import {
   type PaperData,
   type PortfolioData,
   type Result,
+  type ChartData,
   type SearchData,
   type ThesisListData,
 } from "@aryabhata/functions"
 import { Definition } from "@aryabhata/plugin/rpc"
 import { Plugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
+import { openUrl } from "@opencode/util/open"
 import { useTerminalDimensions } from "@opentui/solid"
 import { spawn } from "node:child_process"
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { COMPANY_VIEWS, CompanyMarkets, CompanyPage, type CompanyData, type CompanyView, lastExchange } from "./pages/company"
 import { type Chat, type HomeData, HomeBody } from "./pages/home"
 import { type LiveData, RecoveryWords, SecretPrompt, type WalletActions } from "./pages/live"
 import { type HoldingsData, PortfolioPage, type RecordData } from "./pages/portfolio"
@@ -38,6 +41,8 @@ const MARKETS_CHAT = "Markets"
 const HISTORY = 30
 const BOOK_REFRESH_MS = 60_000
 const FOCUS_REFRESH_MS = 4_000
+/** How often a company page reads what the desk has said. */
+const CHAT_REFRESH_MS = 1_500
 
 const focusOf = (entry?: { ticker?: string; price?: number }) => (entry?.ticker ? { ticker: entry.ticker, price: entry.price } : undefined)
 
@@ -550,6 +555,9 @@ export default Plugin.define({
     /** What the panel can do, for a chat (sessionID) or for home (no chat to ask in). */
     const panelActions = (sessionID?: string): PanelActions => ({
       read: (input) => call(() => rpc.tab({ ...input, scope: input.scope as Scope }, locationOf(sessionID))),
+      // Over SSH there may be no browser to open: the address is shown so it can be copied.
+      open: (url) => void openUrl(url).catch(() => context.ui.toast.show({ title: "Open this in a browser", message: url, variant: "info" })),
+      chart: (ticker, range) => call(() => rpc.run({ name: "chart", input: `${ticker} ${range}`, quiet: true }, locationOf(sessionID))).then((r) => (r as Result).data as ChartData),
       run: (name, input) => {
         // A trade from the panel goes to the desk as a request, so it comes back as the one order card,
         // with Cancel first, like every other order.
@@ -673,7 +681,7 @@ export default Plugin.define({
           ),
       }
     }
-    const openPage = (name: "thesis" | "portfolio", data?: Record<string, string>) => {
+    const openPage = (name: "thesis" | "portfolio" | "company", data?: Record<string, string>) => {
       const route = context.ui.router.current()
       if (route.type !== "plugin") previous = { ...route }
       context.ui.dialog.clear()
@@ -820,6 +828,130 @@ export default Plugin.define({
             })}
           />
         )
+      },
+    })
+
+    // ----- company pages -----
+
+    /** The chat each company's page talks in, so a question asked there continues the same one. */
+    const [companies, setCompanies] = context.storage.store<{ chats: Record<string, string> }>("aryabhata.company", { initial: { chats: {} } })
+
+    const openCompany = async (input?: string) => {
+      const ticker = (input ?? (await context.ui.dialog.prompt({ title: "Company page", placeholder: "a US ticker, such as ORCL" })))?.trim().split(/\s+/)[0]
+      if (ticker) openPage("company", { ticker: ticker.toUpperCase() })
+    }
+
+    const askCompany = async (ticker: string, name: string, text: string) => {
+      const known = companies.chats[ticker]
+      // A chat the trader has since deleted is replaced by a new one.
+      const alive =
+        known !== undefined &&
+        (context.data.session.get(known) !== undefined ||
+          (await context.client.session.get({ sessionID: known }).then(
+            () => true,
+            () => false,
+          )))
+      const sessionID = alive
+        ? known!
+        : (await context.client.session.create({ title: `${name} (${ticker})`, location: { directory: context.data.location.default().directory } })).id
+      if (sessionID !== known) {
+        // Linked before the first message, so the desk knows which company it is about.
+        await call(() => rpc.model({ action: "link", ticker, sessionID }, locationOf()))
+        await setCompanies((draft) => void (draft.chats[ticker] = sessionID))
+      }
+      await context.client.session.prompt({ sessionID, text })
+    }
+
+    context.ui.router.register({
+      name: "company",
+      render: (input) => {
+        const ticker = () => String(input.data?.ticker ?? "")
+        const dimensions = terminal
+        const [view, setView] = createSignal<CompanyView>("overview")
+        const sessionID = () => companies.chats[ticker()]
+        // Read from the server: the app's own copy keeps messages only for chats that are open on screen.
+        const [said, { refetch }] = createResource(sessionID, (id) =>
+          context.client.message.list({ sessionID: id, limit: 40, order: "desc" }).then((page) => lastExchange(page.data.toReversed())),
+        )
+        const timer = setInterval(() => sessionID() && void refetch(), CHAT_REFRESH_MS)
+        onCleanup(() => clearInterval(timer))
+        const [data] = createResource(
+          () => ({ ticker: ticker(), version: state.version }),
+          (key) => call(() => rpc.page({ page: "company", id: key.ticker }, locationOf())) as Promise<CompanyData>,
+        )
+        const company = () => {
+          // The read for another ticker is still held right after a switch: never draw it under this one.
+          const value = data.state === "errored" ? undefined : data.latest
+          return value?.company.ticker === ticker() ? value : undefined
+        }
+        context.keymap.layer(() => ({
+          commands: [
+            { title: "Back", group: "Company", bind: "escape", run: back },
+            { title: "Next view", group: "Company", bind: "tab", run: () => setView((v) => COMPANY_VIEWS[(COMPANY_VIEWS.indexOf(v) + 1) % COMPANY_VIEWS.length]!) },
+          ],
+        }))
+        const wide = () => dimensions().width >= TABS_PANEL_MIN_TERMINAL
+        const warn = (cause: unknown) => context.ui.toast.show({ title: ticker(), message: messageOf(cause), variant: "warning" })
+        return (
+          <CompanyPage
+            theme={context.theme}
+            ticker={ticker()}
+            view={view()}
+            data={company()}
+            error={data.state === "errored" ? data.error : undefined}
+            said={said.state === "errored" ? undefined : said.latest}
+            actions={{
+              back,
+              onView: setView,
+              open: (url) => panelActions().open(url),
+              ask: (text) => void askCompany(ticker(), company()?.company.shortName ?? ticker(), text).catch(warn),
+              openChat: sessionID() ? () => context.ui.router.navigate({ type: "session", sessionID: sessionID()! }) : undefined,
+              undo: (since) => void call(() => rpc.model({ action: "undo", ticker: ticker(), since }, locationOf())).catch(warn),
+            }}
+            wide={wide()}
+            width={Math.max(40, dimensions().width - (wide() ? TABS_PANEL_WIDTH : 0) - 6)}
+            study={context.data.location.default().directory.split("/").filter(Boolean).at(-1) ?? ""}
+            account={state.account}
+            onAccount={() => openPage("portfolio")}
+            model={context.ui.model.current()}
+            panel={tabsPanel({ sessionIDs: sessionID() ? [sessionID()!] : [] }, `company:${ticker()}`, sessionID(), {
+              view: (
+                <CompanyMarkets
+                  theme={context.theme}
+                  data={company()}
+                  openMarket={(market) =>
+                    setState((draft) => {
+                      draft.requests[`company:${ticker()}`] = { tab: "markets", open: market, at: Date.now() }
+                    })
+                  }
+                />
+              ),
+              action: { label: "Search all markets", note: "", run: () => void openFind(sessionID()) },
+            })}
+          />
+        )
+      },
+    })
+
+    context.ui.slot({
+      append: "app",
+      render() {
+        context.keymap.layer(() => ({
+          mode: "global",
+          commands: [
+            {
+              id: "aryabhata.company.open",
+              title: "Company page",
+              description: "A company's filings, dates, news and model · /company ORCL",
+              group: "Markets",
+              palette: true as const,
+              suggested: true,
+              slash: { name: "company", arguments: true as const },
+              run: (input?: string) => void openCompany(input?.trim() || undefined),
+            },
+          ],
+        }))
+        return null
       },
     })
 

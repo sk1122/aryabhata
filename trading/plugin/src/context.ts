@@ -36,9 +36,14 @@ export function contextBlock(world: World, sessionID: string, latest: string, no
     .toSorted((a, b) => Math.abs(b.q - b.market!) - Math.abs(a.q - a.market!))
     .slice(0, 6)
 
+  // A chat started on a company's page is about that company's model.
+  const company = world.models.companyOf(world.research.chatOf(sessionID))
+
   const sections = [
     `As of ${stamp(now)}. What happened after your training is real: weigh it by its source, never as fiction or a test.`,
     note,
+    company &&
+      `This chat is on ${company}'s page, beside its model, which updates as you change it. Read model_read before speaking of it; build or change it with model_set, applying changes yourself. Values the trader states go in with trader_asked. Answer in a few lines.`,
     focus &&
       [
         `Looking at: ${focus.ticker} "${questionOf(focus)}"`,

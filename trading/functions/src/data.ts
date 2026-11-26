@@ -30,8 +30,8 @@ export interface DataTable {
   notes: string[]
 }
 
-type Fetch = (url: string, init?: RequestInit) => Promise<Response>
-interface Env {
+export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
+export interface Env {
   fetch: Fetch
   now: Date
 }
@@ -344,7 +344,7 @@ async function accounts(request: DataRequest, env: Env) {
   }
 }
 
-async function companyOf(query: string, env: Env) {
+export async function companyOf(query: string, env: Env) {
   if (/^\d{1,10}$/.test(query)) return { cik: query.padStart(10, "0"), name: `CIK ${query}` }
   const body = await json<{ hits: { hits: { _id: string; _source: { entity: string; tickers?: string } }[] } }>(env, `https://efts.sec.gov/LATEST/search-index?keysTyped=${encodeURIComponent(query)}`)
   const hits = body.hits.hits
@@ -555,7 +555,7 @@ const answers = new Map<string, { at: number; body: Promise<string> }>()
 const KEEP_MS = 60_000
 
 /** One request per address a minute, however many agents ask: the free sources limit how often they are read. */
-function text(env: Env, url: string, headers: Record<string, string> = { "user-agent": AGENT }, page = false) {
+export function text(env: Env, url: string, headers: Record<string, string> = { "user-agent": AGENT }, page = false) {
   if (env.fetch !== fetch) return get(env, url, headers, page)
   const now = Date.now()
   for (const [key, answer] of answers) if (now - answer.at >= KEEP_MS) answers.delete(key)
@@ -577,6 +577,6 @@ async function get(env: Env, url: string, headers: Record<string, string>, page:
   return body
 }
 
-async function json<T>(env: Env, url: string) {
+export async function json<T>(env: Env, url: string) {
   return JSON.parse(await text(env, url)) as T
 }

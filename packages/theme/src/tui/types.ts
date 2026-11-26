@@ -33,6 +33,7 @@ export type ResolvedThemeTokens = {
     readonly muted: RGBA
     readonly faint: RGBA
     readonly link: RGBA
+    readonly provenance: { readonly estimate: RGBA; readonly yours: RGBA; readonly consensus: RGBA }
     readonly action: Readonly<Record<ActionVariant, StatefulColor>>
     readonly formfield: FormfieldColor
     readonly feedback: Readonly<Record<FeedbackKind, { readonly base: RGBA; readonly muted: RGBA }>>

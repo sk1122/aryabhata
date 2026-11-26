@@ -21,6 +21,7 @@ import type {
 import { NotFoundError } from "@aryabhata/venue-sdk"
 import { DDL, SCHEMA_VERSION } from "./schema"
 import { Paper } from "./paper"
+import { Models } from "./models"
 import { Research } from "./research"
 import { Views } from "./views"
 import { freeBase, outcomeCode, tickerBase } from "./ticker"
@@ -66,6 +67,8 @@ export class World {
   private readonly freshness: Freshness
   /** The trader's events, theses, claims, forecasts and evidence. */
   readonly views: Views
+  /** Company models and the chats their pages talk in. */
+  readonly models: Models
 
   constructor(options: WorldOptions) {
     if (options.path !== ":memory:") mkdirSync(path.dirname(options.path), { recursive: true })
@@ -125,6 +128,7 @@ export class World {
         : path.join(path.dirname(options.path), "theses"))
     this.views = new Views(this, this.db, this.now, thesesDir)
     this.research = new Research(this, this.db, this.now)
+    this.models = new Models(this.db, this.now)
     this.paper = new Paper(this, this.db, this.now)
   }
 

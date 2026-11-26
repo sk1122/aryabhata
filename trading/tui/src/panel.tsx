@@ -1,9 +1,10 @@
-import type { readTab } from "@aryabhata/functions"
+import type { ChartData, readTab } from "@aryabhata/functions"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createResource, For, type JSX, Match, on, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Clickable, clip, messageOf } from "./widgets"
+import { ChartWidget, Clickable, clip, messageOf, RANGES } from "./widgets"
 
 /**
  * The right panel: five tabs, the same on every screen. In a chat they cover that chat, on home the
@@ -37,6 +38,10 @@ const EMPTY: Record<Tab, string> = {
 export interface PanelActions {
   /** Reads one tab from the server. */
   read: (input: { scope: Scope; tab: Tab; query?: string; filter?: string; open?: string }) => Promise<unknown>
+  /** A market's price history, read without changing the chat or its focus. */
+  chart: (ticker: string, range: string) => Promise<ChartData>
+  /** Opens a web page, such as the market on its venue, in the browser. */
+  open: (url: string) => void
   /** Runs a trading command (buy, search, thesis…) as the trader. */
   run: (name: string, input?: string) => void
   /** Sends the desk a message in this chat; absent on home, where there is no chat. */
@@ -68,7 +73,7 @@ export function TabsPanel(props: {
   request?: { tab: Tab; open: string; at: number }
 }) {
   const theme = () => props.theme
-  const [view, setView] = createStore<Record<Tab, { query: string; filter?: string; open?: string; selected: number }>>({
+  const [view, setView] = createStore<Record<Tab, { query: string; filter?: string; open?: string; selected: number; chart?: { eventId: string; range: string } }>>({
     markets: { query: "", selected: 0 },
     theses: { query: "", selected: 0 },
     routes: { query: "", selected: 0 },
@@ -92,7 +97,7 @@ export function TabsPanel(props: {
     () => ({ scope: props.scope, tab: props.tab, query: current().query || undefined, filter: current().filter, open: current().open, version: props.version }),
     (key) => props.actions.read({ scope: key.scope, tab: key.tab, query: key.query, filter: key.filter, open: key.open }) as Promise<Data>,
   )
-  const set = (patch: Partial<{ query: string; filter?: string; open?: string; selected: number }>) => setView(props.tab, patch)
+  const set = (patch: Partial<{ query: string; filter?: string; open?: string; selected: number; chart?: { eventId: string; range: string } }>) => setView(props.tab, patch)
   const toggleOpen = (id: string) => set({ open: current().open === id ? undefined : id })
   const inner = () => Math.max(20, props.width - 4)
   // Right after a tab switch the last read still holds the previous tab's rows: draw only this tab's.
@@ -107,6 +112,10 @@ export function TabsPanel(props: {
   const marketDetail = () => {
     const value = fresh()
     return props.tab === "markets" && current().open && value && "detail" in value ? (value as MarketDetailData) : undefined
+  }
+  const charted = () => (marketDetail()?.detail.ticker && current().chart?.eventId === current().open ? current().chart : undefined)
+  const showChart = (range: string) => {
+    if (marketDetail()?.detail.ticker) set({ chart: { eventId: current().open!, range } })
   }
   const rows = () => (marketDetail() ? [] : (rowsOf(fresh()) as { id?: number | string; eventId?: string; status?: string; title?: string }[]))
   // Keep the selection on a row that exists when the list changes length.
@@ -129,7 +138,10 @@ export function TabsPanel(props: {
       { title: "Down", group: "Panel", bind: "down", run: () => set({ selected: Math.min(rows().length - 1, current().selected + 1) }) },
       { title: "Up", group: "Panel", bind: "up", run: () => set({ selected: Math.max(0, current().selected - 1) }) },
       { title: "Open", group: "Panel", bind: "return", run: () => activate(current().selected) },
-      { title: "Back", group: "Panel", bind: "left", run: () => set({ open: undefined }) },
+      { title: "Back", group: "Panel", bind: "left", run: () => set(charted() ? { chart: undefined } : { open: undefined }) },
+      { title: "Chart", group: "Panel", bind: "c", enabled: () => Boolean(marketDetail()?.detail.ticker), run: () => showChart(charted()?.range ?? "1w") },
+      { title: "Open on Polymarket", group: "Panel", bind: "o", enabled: () => Boolean(marketDetail()?.detail.url), run: () => props.actions.open(marketDetail()!.detail.url!) },
+      ...RANGES.map((range, index) => ({ title: `Chart ${range}`, group: "Panel", bind: String(index + 1), enabled: () => Boolean(charted()), run: () => showChart(range) })),
       { title: "Filter", group: "Panel", bind: "ctrl+f", run: () => filter?.focus() },
     ],
   }))
@@ -192,11 +204,28 @@ export function TabsPanel(props: {
       >
         <box height={0} />
       </Show>
-      <Rule theme={theme()} />
+      {/* A page's own view draws its own rules. */}
+      <Show when={!(props.markets && props.tab === "markets" && !current().open)}>
+        <Rule theme={theme()} />
+      </Show>
       <scrollbox flexGrow={1} minHeight={0} scrollbarOptions={{ visible: false }}>
         <Show when={!(props.markets && props.tab === "markets" && !current().open)} fallback={props.markets?.view}>
         <Show when={fresh()} fallback={<Muted theme={theme()} text={data.state === "errored" ? `Could not read this tab: ${messageOf(data.error)}` : "Loading…"} />}>
           <Switch>
+            <Match when={charted() && marketDetail()}>
+              {(detail) => (
+                <MarketChart
+                  theme={theme()}
+                  width={inner()}
+                  data={detail()}
+                  range={charted()!.range}
+                  version={props.version}
+                  read={props.actions.chart}
+                  onRange={showChart}
+                  onBack={() => set({ chart: undefined })}
+                />
+              )}
+            </Match>
             <Match when={marketDetail()}>
               {(detail) => (
                 <MarketDetail
@@ -237,6 +266,7 @@ export function TabsPanel(props: {
         tab={props.tab}
         detail={Boolean(marketDetail())}
         data={marketDetail()}
+        onChart={charted() ? undefined : () => showChart("1w")}
         actions={props.actions}
         override={props.tab === "markets" && !current().open ? props.markets?.action : undefined}
       />
@@ -253,6 +283,7 @@ type MarketDetailData = {
     eventId: string
     ticker?: string
     question: string
+    url?: string
     ends?: string
     outcomes: { id: string; outcome?: string; price?: number }[]
     move?: number
@@ -457,6 +488,53 @@ function MarketDetail(props: {
           {d().rules || "The venue lists no rules for this market."}
         </text>
       </Section>
+    </box>
+  )
+}
+
+function MarketChart(props: {
+  theme: Theme
+  width: number
+  data: MarketDetailData
+  range: string
+  version: number
+  read: PanelActions["chart"]
+  onRange: (range: string) => void
+  onBack: () => void
+}) {
+  const t = () => props.theme
+  const terminal = useTerminalDimensions()
+  const forecast = () => props.data.detail.forecast
+  const [chart] = createResource(
+    () => ({ ticker: props.data.detail.ticker!, range: props.range, version: props.version }),
+    (key) => props.read(key.ticker, key.range),
+  )
+  return (
+    <box flexDirection="column">
+      <Clickable theme={t()} onClick={props.onBack}>
+        <text fg={t().text.muted} wrapMode="none">
+          ‹ Back to the market
+        </text>
+      </Clickable>
+      <box height={1} />
+      <text fg={t().text.base} wrapMode="word">
+        <b>{props.data.detail.question}</b>
+      </text>
+      <box height={1} />
+      <Show when={chart.state !== "errored"} fallback={<Muted theme={t()} text={`Could not read the prices: ${messageOf(chart.error)}`} />}>
+        <Show when={chart.latest} fallback={<Muted theme={t()} text="Loading…" />}>
+          {(data) => (
+            <ChartWidget
+              data={data()}
+              forecast={forecast()?.own ?? forecast()?.probability}
+              width={props.width}
+              height={Math.min(26, Math.max(13, terminal().height - 16))}
+              theme={t()}
+              act={{ run: (_, range) => range && props.onRange(range) }}
+            />
+          )}
+        </Show>
+      </Show>
     </box>
   )
 }
@@ -758,6 +836,8 @@ function Bottom(props: {
   tab: Tab
   detail: boolean
   data?: MarketDetailData
+  /** Opens the market's chart; absent while it is open. */
+  onChart?: () => void
   actions: PanelActions
   override?: { label: string; note: string; run: () => void }
 }) {
@@ -784,12 +864,14 @@ function Bottom(props: {
         fallback={
           <Show when={props.detail && props.data?.detail.ticker}>
             {(ticker) => (
-              <box flexDirection="row" gap={2} paddingTop={1}>
+              <box flexDirection="row" flexWrap="wrap" columnGap={2} paddingTop={1}>
                 <Button theme={t()} label="Buy Yes" onClick={() => props.actions.run("buy", yesTicker(ticker()))} />
                 <Button theme={t()} label="Buy No" onClick={() => props.actions.run("buy", noTicker(ticker()))} />
                 <text fg={t().text.muted} wrapMode="none">
                   on paper
                 </text>
+                <Show when={props.onChart}>{(open) => <Button theme={t()} label="Chart" onClick={() => open()()} />}</Show>
+                <Show when={props.data?.detail.url}>{(url) => <Button theme={t()} label="Polymarket" onClick={() => props.actions.open(url())} />}</Show>
               </box>
             )}
           </Show>

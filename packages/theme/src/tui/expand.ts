@@ -52,6 +52,15 @@ function expandText(definition: TextDefinition | undefined): TextDefinition | un
     faint: definition.faint ?? (definition.muted || definition.base ? "$text.muted" : undefined),
     // A theme without a link colour uses its interactive accent: the form field's selected state.
     link: definition.link ?? (definition.formfield?.$selected || definition.formfield?.base ? "$text.formfield.$selected" : undefined),
+    // A theme without these still tells them apart: estimates as text, the trader's own as a link, Wall Street's muted.
+    provenance:
+      definition.base || definition.provenance
+        ? {
+            estimate: definition.provenance?.estimate ?? "$text.base",
+            yours: definition.provenance?.yours ?? "$text.link",
+            consensus: definition.provenance?.consensus ?? "$text.muted",
+          }
+        : undefined,
     action: expandActions(definition.action, "text.action"),
     formfield: expandFormfield(definition.formfield, "text.formfield"),
     feedback: definition.feedback

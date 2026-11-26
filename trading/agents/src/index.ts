@@ -71,6 +71,10 @@ const DATA_TOOLS = ["data_read"] as const
 /** Keeps a JSON or CSV address as a file for the analyst. Only for agents that already read the web: the analyst runs code, so it never fetches. */
 const WEB_DATA = allow("data_save")
 
+/** A company's page and model. Every agent that reads filings can read them; only the desk changes a model. */
+const COMPANY_READ_TOOLS = ["company_read", "model_read"] as const
+const MODEL_TOOLS = ["model_set", "model_facts", "model_undo"] as const
+
 /** Sums done in code: fees and payoffs, the odds of touching a price, and whether a set of odds holds together. */
 const CALCULATORS = ["calc", "trade_math", "touch_math", "odds_check"] as const
 
@@ -116,6 +120,8 @@ export const AGENTS: readonly AgentDef[] = [
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...BOOKKEEPING_TOOLS.map((tool) => allow(tool)),
       ...DESK_TOOLS.map((tool) => allow(tool)),
+      ...COMPANY_READ_TOOLS.map((tool) => allow(tool)),
+      ...MODEL_TOOLS.map((tool) => allow(tool)),
       // Saving a thesis always asks the trader: Save or Not now.
       allow("thesis_save"),
       { action: "thesis", resource: "*", effect: "ask" },
@@ -158,6 +164,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_details"),
       allow("market_event"),
       allow("priced_in"),
+      ...COMPANY_READ_TOOLS.map((tool) => allow(tool)),
       ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),
@@ -180,6 +187,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("market_search"),
       allow("market_details"),
       allow("market_event"),
+      ...COMPANY_READ_TOOLS.map((tool) => allow(tool)),
       ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),
@@ -201,6 +209,7 @@ export const AGENTS: readonly AgentDef[] = [
       allow("websearch"),
       allow("read"),
       ...MARKET_TOOLS.filter((tool) => tool !== "portfolio").map((tool) => allow(tool)),
+      ...COMPANY_READ_TOOLS.map((tool) => allow(tool)),
       ...DATA_TOOLS.map((tool) => allow(tool)),
       ...VIEW_READ_TOOLS.map((tool) => allow(tool)),
       ...GRAPH_TOOLS.map((tool) => allow(tool)),

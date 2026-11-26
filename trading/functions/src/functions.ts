@@ -172,13 +172,26 @@ export function liquidityLines(terms: Record<string, unknown>) {
   return text.length ? [text.join(" ")] : []
 }
 
+/** The first traded price, when a chart opens at the 50¢ a new market is listed at before anyone trades. */
+export function placeholderEnd(terms: Record<string, unknown>, candles: { time: Date; close: number }[]) {
+  const first = candles[0]
+  const listed = listedOf(terms)
+  if (!first || !listed || first.time.getTime() - listed.getTime() > 86_400_000 || Math.abs(first.close - 0.5) > 0.02) return undefined
+  return candles.find((c) => Math.abs(c.close - 0.5) > 0.02)
+}
+
+const listedOf = (terms: Record<string, unknown>) => {
+  const listed = typeof terms.listedAt === "string" ? new Date(terms.listedAt) : undefined
+  return listed && !Number.isNaN(listed.getTime()) ? listed : undefined
+}
+
 /** A new market is listed at 50¢ before anyone trades: that point is not a price, nor the move away from it a move. */
 export function openingNote(terms: Record<string, unknown>, candles: { time: Date; close: number }[]) {
-  const listed = typeof terms.listedAt === "string" ? new Date(terms.listedAt) : undefined
+  const listed = listedOf(terms)
   const first = candles[0]
-  if (!first || !listed || Number.isNaN(listed.getTime()) || first.time.getTime() - listed.getTime() > 86_400_000) return ""
-  const from = candles.find((c) => Math.abs(c.close - 0.5) > 0.02)
-  if (Math.abs(first.close - 0.5) > 0.02 || !from) return ` Listed ${asOf(listed)}.`
+  if (!first || !listed || first.time.getTime() - listed.getTime() > 86_400_000) return ""
+  const from = placeholderEnd(terms, candles)
+  if (!from) return ` Listed ${asOf(listed)}.`
   return ` Listed ${asOf(listed)}. The opening ${price(first.close)} may be the placeholder a new market starts at, not a traded price: measure moves from a later point, such as ${price(from.close)} at ${asOf(from.time)}.`
 }
 
@@ -198,6 +211,8 @@ export interface ChartData {
   last?: number
   high?: number
   low?: number
+  /** Where to measure the move from, when the opening price is the placeholder a new market starts at. */
+  from?: { t: string; p: number }
   asOf: string
 }
 
@@ -220,6 +235,7 @@ export const chart: Fn<ChartData> = {
     const to = new Date()
     const candles = await world.history(instrument.id, { from: new Date(to.getTime() - spec.ms), to }, spec.interval)
     const closes = candles.map((c) => c.close)
+    const from = placeholderEnd(instrument.terms, candles)
     const data: ChartData = {
       ticker: instrument.ticker,
       name: instrument.name,
@@ -229,6 +245,7 @@ export const chart: Fn<ChartData> = {
       last: closes.at(-1),
       high: closes.length ? Math.max(...closes) : undefined,
       low: closes.length ? Math.min(...closes) : undefined,
+      from: from && { t: from.time.toISOString(), p: from.close },
       asOf: (candles.at(-1)?.time ?? to).toISOString(),
     }
     const change = data.open !== undefined && data.last !== undefined ? points(data.last - data.open) : "—"
