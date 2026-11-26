@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import path from "node:path"
 
 const entrypoint = process.argv[1] ? path.resolve(process.argv[1]) : undefined
@@ -7,7 +8,14 @@ export function selfCommand() {
   if (runtime !== "bun" && runtime !== "node" && runtime !== "nodejs") return [process.execPath]
   if (!entrypoint) throw new Error("Failed to resolve CLI entrypoint")
   if (runtime === "node" || runtime === "nodejs") return [process.execPath, ...nodeFlags(), entrypoint]
-  return [process.execPath, entrypoint]
+  return [process.execPath, ...bunFlags(entrypoint), entrypoint]
+}
+
+// Run from source, Bun takes its config (the JSX preload) from the starting directory, which for the
+// server is whatever folder the user opened. Name the config, so a fresh install can start it.
+function bunFlags(entrypoint: string) {
+  const config = path.resolve(entrypoint, "../../bunfig.toml")
+  return existsSync(config) ? [`--config=${config}`] : []
 }
 
 function nodeFlags() {

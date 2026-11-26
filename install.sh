@@ -28,17 +28,17 @@ BUN=$(command -v bun)
 if [ -n "${ARYABHATA_TARBALL:-}" ]; then
   # Set by the install Worker: a snapshot of the source instead of a git clone.
   if [ -d "$DIR/.git" ]; then echo "$DIR is a git checkout; update it with git instead." >&2; exit 1; fi
-  say "Downloading the source to $DIR…"
+  say "Downloading the source to ${DIR}…"
   fresh=$(mktemp -d)
   curl -fsSL "$ARYABHATA_TARBALL" | tar -xz -C "$fresh"
   rm -rf "$DIR"
   mkdir -p "$(dirname "$DIR")"
   mv "$fresh" "$DIR"
 elif [ -d "$DIR/.git" ]; then
-  say "Updating $DIR…"
+  say "Updating ${DIR}…"
   git -C "$DIR" pull --ff-only
 else
-  say "Cloning into $DIR…"
+  say "Cloning into ${DIR}…"
   git clone --depth 1 "$REPO" "$DIR"
 fi
 

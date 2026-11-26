@@ -12,6 +12,12 @@ cd "$HERE"
 
 [ -z "$(git -C "$ROOT" status --porcelain)" ] || echo "Note: uncommitted changes are not published; only HEAD is."
 
+# macOS's bash 3.2 reads a letter such as "…" right after $NAME as part of the name: write ${NAME}.
+if perl -CSD -ne 'print "$ARGV:$.: $_" if /\$[A-Za-z_]\w*[^\x00-\x7F]/' "$ROOT/install.sh" | grep .; then
+  echo "install.sh: put braces around the variables above; they break the install on macOS." >&2
+  exit 1
+fi
+
 "${WRANGLER[@]}" r2 bucket list | grep -q "name: *$BUCKET\$" || "${WRANGLER[@]}" r2 bucket create "$BUCKET"
 
 tarball=$(mktemp -t aryabhata-src).tar.gz
